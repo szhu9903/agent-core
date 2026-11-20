@@ -1,0 +1,27 @@
+"""agent-core：一个 500 行以内、不依赖任何 agent 框架的循环内核。
+
+分层（从上到下依赖，反向不成立）：
+
+    cli.py / server.py     ← 接入层：REPL / SSE，随便换
+        ↓
+    loop.py                ← 唯一的编排逻辑：while + max_steps + cancel
+        ↓
+    providers/  tools/     ← 两个可插拔边界：模型怎么调、工具怎么跑
+        ↓
+    session.py             ← 状态：可序列化，能搬到 Redis
+"""
+
+from .cancel import Cancelled, CancelToken
+from .loop import AgentLoop, LoopEvent
+from .session import Session
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "AgentLoop",
+    "CancelToken",
+    "Cancelled",
+    "LoopEvent",
+    "Session",
+    "__version__",
+]

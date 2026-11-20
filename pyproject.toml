@@ -1,0 +1,116 @@
+# ==============================================================================
+# pyproject.toml
+# Build backend: hatchling（src layout 零配置）
+# Package manager: uv（替代 pip + venv + pip-tools）
+#
+# 初始化:
+#   uv sync --extra dev          # 安装依赖 + 创建 .venv
+#   cp .env.example .env         # 填 API Key
+#
+# 运行:
+#   uv run python -m agent_core.cli --fake     # 离线跑通工具循环（不联网）
+#   uv run python -m agent_core.cli            # 真实模型
+#   uv run uvicorn agent_core.server:app --reload --port 8080
+#
+# 锁文件:
+#   uv lock   /   uv sync
+# ==============================================================================
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_core"]
+
+# ==============================================================================
+# Project metadata
+# ==============================================================================
+[project]
+name = "agent-core"
+version = "0.1.0"
+description = "A ~500-line, framework-free agent loop kernel (LLM + tools + state + cancel)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # LLM 调用：只用一个 OpenAI 兼容协议，覆盖 90% 的厂商
+    "openai>=1.60.0",
+    # HTTP 层：SSE 推送
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    # 配置 / 校验
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+]
+
+# 后面接 RAG 时再装，现在不需要（见 docs/00-学习路线.md 第 4 步）
+# rag = [
+#     "pgvector>=0.3.0",
+#     "sqlalchemy>=2.0.0",
+# ]
+
+[project.scripts]
+agent-core = "agent_core.cli:main"
+
+# ==============================================================================
+# Ruff
+# ==============================================================================
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM", "S"]
+ignore = [
+    "S101",   # 测试里用 assert 合法
+    "S104",   # uvicorn 绑 0.0.0.0 是本地开发
+    "B008",   # FastAPI 依赖注入惯用写法
+    "N818",   # Cancelled 是有意的领域名（对齐 asyncio.CancelledError）
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "N"]
+# server.py 内嵌了一个演示页面的 HTML/CSS/JS，长行是排版需要
+"src/agent_core/server.py" = ["E501"]
+
+# ==============================================================================
+# Mypy
+# ==============================================================================
+[tool.mypy]
+python_version = "3.11"
+strict = true
+ignore_missing_imports = true
+mypy_path = "src"
+# 早期不做全量严格，先把 loop / tools 两块守住
+[[tool.mypy.overrides]]
+module = ["agent_core.server", "agent_core.cli"]
+disallow_untyped_defs = false
+
+# ==============================================================================
+# Pytest
+# ==============================================================================
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q"
+markers = [
+    "network: 需要真实 API Key，默认跳过（-m network 才跑）",
+]
+
+# ==============================================================================
+# Coverage
+# ==============================================================================
+[tool.coverage.run]
+source = ["src"]
+omit = ["*/tests/*", "*/__init__.py"]
