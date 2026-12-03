@@ -30,3 +30,6 @@ htmlcov/
 *.log
 sessions.json
 data/
+
+# 本地工作区笔记 / 记忆（不入库）
+.workbuddy/

@@ -17,7 +17,7 @@ help:  ## 显示所有可用命令
 init:  ## 首次初始化：建 .env、装依赖
 	@test -f .env || (cp .env.example .env && echo "✅  .env created from .env.example（记得填 Key）")
 	uv sync --extra dev
-	@echo "✅  Done. 先跑 'make run' 看离线模式是否通。"
+	@echo "✅  Done. 填好 .env 里的 Key / BASE_URL / 模型名，然后 'make run'。"
 
 sync:  ## 按 uv.lock 重建环境
 	uv sync --extra dev
@@ -30,20 +30,20 @@ lock:  ## 依赖变更后重新生成 uv.lock
 # ==============================================================================
 
 lint:  ## ruff 检查
-	uv run ruff check src tests
+	uv run ruff check app tests
 
 fmt:  ## ruff 自动修复 + 格式化
-	uv run ruff check --fix src tests
-	uv run ruff format src tests
+	uv run ruff check --fix app tests
+	uv run ruff format app tests
 
 type-check:  ## mypy
-	uv run mypy src
+	uv run mypy app
 
-test:  ## 跑测试（全部离线，不需要 Key）
+test:  ## 跑测试（不需要 Key，不花钱）
 	uv run pytest
 
 test-cov:  ## 带覆盖率
-	uv run pytest --cov=agent_core --cov-report=term-missing
+	uv run pytest --cov=app --cov-report=term-missing
 
 check: lint test  ## lint + test（提交前跑这个）
 
@@ -51,11 +51,11 @@ check: lint test  ## lint + test（提交前跑这个）
 # 运行
 # ==============================================================================
 
-run:  ## 离线 REPL（不联网，含一次工具调用）
-	uv run python -m agent_core.cli --fake
+run:  ## REPL（读 .env 里的真实模型）
+	uv run python -m app.cli
 
 serve:  ## 起 SSE 服务 → http://127.0.0.1:8080
-	uv run uvicorn agent_core.server:app --reload --port 8080
+	uv run uvicorn app.server:app --reload --port 8080
 
 clean:  ## 清缓存（不删 .venv）
 	rm -rf .pytest_cache .ruff_cache .mypy_cache htmlcov .coverage

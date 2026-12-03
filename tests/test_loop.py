@@ -1,15 +1,86 @@
-"""循环行为的回归测试。全部用 FakeProvider，不联网。"""
+"""循环行为的回归测试。用本文件里的桩 provider，不联网、不花钱。"""
 
 from __future__ import annotations
 
-from agent_core.cancel import CancelToken
-from agent_core.loop import AgentLoop
-from agent_core.providers.fake import FakeProvider
-from agent_core.session import Session
-from agent_core.tools.registry import ToolRegistry, build_spec
+from collections.abc import AsyncIterator
+from typing import Any
+
+from app.cancel import CancelToken
+from app.loop import AgentLoop
+from app.providers.base import Chunk, TextDelta, ToolCallDelta, TurnDone
+from app.session import Session
+from app.tools.registry import ToolRegistry, build_spec
 
 
-def _loop(max_steps: int = 5) -> AgentLoop:
+class TextOnly:
+    """只回一句话，不调工具。"""
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        cancel: CancelToken | None = None,
+    ) -> AsyncIterator[Chunk]:
+        yield TextDelta("你好，我是助手。")
+        yield TurnDone(finish_reason="stop")
+
+
+class WeatherFirst:
+    """本轮还没有工具结果 → 先要 get_weather；拿到结果 → 照着结果作答。
+
+    参数故意拆成两片下发，复现真实 provider 的增量行为。
+    """
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        cancel: CancelToken | None = None,
+    ) -> AsyncIterator[Chunk]:
+        if not any(m.get("role") == "tool" for m in messages):
+            yield TextDelta("我查一下。")
+            yield ToolCallDelta(index=0, id="call_1", name="get_weather")
+            yield ToolCallDelta(index=0, arguments='{"city"')
+            yield ToolCallDelta(index=0, arguments=': "北京"}')
+            yield TurnDone(finish_reason="tool_calls")
+            return
+        yield TextDelta("北京晴 26℃。")
+        yield TurnDone(finish_reason="stop")
+
+
+class AlwaysTool:
+    """永远要工具，用来验证 max_steps 能刹住。"""
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        cancel: CancelToken | None = None,
+    ) -> AsyncIterator[Chunk]:
+        yield ToolCallDelta(
+            index=0, id=f"c{len(messages)}", name="get_weather", arguments='{"city":"北京"}'
+        )
+        yield TurnDone(finish_reason="tool_calls")
+
+
+class UnknownTool:
+    """先编一个不存在的工具，被回灌错误后收尾。"""
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        cancel: CancelToken | None = None,
+    ) -> AsyncIterator[Chunk]:
+        if not any(m.get("role") == "tool" for m in messages):
+            yield ToolCallDelta(index=0, id="x1", name="not_exist", arguments="{}")
+            yield TurnDone(finish_reason="tool_calls")
+            return
+        yield TextDelta("抱歉，查不到。")
+        yield TurnDone(finish_reason="stop")
+
+
+def _loop(provider: Any = None, max_steps: int = 5) -> AgentLoop:
     registry = ToolRegistry()
 
     def get_weather(city: str) -> str:
@@ -20,7 +91,7 @@ def _loop(max_steps: int = 5) -> AgentLoop:
         return f"{city} 晴 26℃"
 
     registry.register(build_spec(get_weather))
-    return AgentLoop(FakeProvider(chunk_delay=0), registry, max_steps=max_steps)
+    return AgentLoop(provider or WeatherFirst(), registry, max_steps=max_steps)
 
 
 async def _collect(loop: AgentLoop, session: Session, text: str) -> list:
@@ -29,7 +100,7 @@ async def _collect(loop: AgentLoop, session: Session, text: str) -> list:
 
 async def test_plain_reply_without_tools():
     session = Session()
-    events = await _collect(_loop(), session, "你好")
+    events = await _collect(_loop(TextOnly()), session, "你好")
 
     types = [e.type for e in events]
     assert "tool_call" not in types
@@ -63,21 +134,7 @@ async def test_tool_call_roundtrip():
 
 async def test_max_steps_stops_runaway():
     """模型一直要工具 → 必须在 max_steps 处停下并给一句人话。"""
-
-    class LoopProvider:
-        async def stream(self, messages, tools=None, cancel=None):
-            from agent_core.providers.base import ToolCallDelta, TurnDone
-
-            has_tool = any(m.get("role") == "tool" for m in messages)
-            yield ToolCallDelta(
-                index=0, id=f"c{len(messages)}", name="get_weather", arguments='{"city":"北京"}'
-            )
-            yield TurnDone(finish_reason="tool_calls")
-            _ = has_tool
-
-    registry = ToolRegistry()
-    registry.register(build_spec(lambda city: "晴"))
-    loop = AgentLoop(LoopProvider(), registry, max_steps=3)
+    loop = _loop(AlwaysTool(), max_steps=3)
     session = Session()
 
     events = await _collect(loop, session, "查天气")
@@ -99,19 +156,7 @@ async def test_cancel_stops_mid_stream():
 
 async def test_unknown_tool_is_fed_back_not_raised():
     """模型编了一个不存在的工具名 → 错误回灌，而不是整轮崩掉。"""
-
-    class BadToolProvider:
-        async def stream(self, messages, tools=None, cancel=None):
-            from agent_core.providers.base import TextDelta, ToolCallDelta, TurnDone
-
-            if not any(m.get("role") == "tool" for m in messages):
-                yield ToolCallDelta(index=0, id="x1", name="not_exist", arguments="{}")
-                yield TurnDone(finish_reason="tool_calls")
-                return
-            yield TextDelta("抱歉，查不到。")
-            yield TurnDone(finish_reason="stop")
-
-    loop = AgentLoop(BadToolProvider(), ToolRegistry(), max_steps=3)
+    loop = _loop(UnknownTool(), max_steps=3)
     session = Session()
     events = await _collect(loop, session, "试试")
 

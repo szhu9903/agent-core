@@ -1,16 +1,15 @@
 # ==============================================================================
 # pyproject.toml
-# Build backend: hatchling（src layout 零配置）
+# Build backend: hatchling（flat layout：包直接放根目录 app/）
 # Package manager: uv（替代 pip + venv + pip-tools）
 #
 # 初始化:
 #   uv sync --extra dev          # 安装依赖 + 创建 .venv
-#   cp .env.example .env         # 填 API Key
+#   cp .env.example .env         # 填 API Key / BASE_URL / 模型名
 #
 # 运行:
-#   uv run python -m agent_core.cli --fake     # 离线跑通工具循环（不联网）
-#   uv run python -m agent_core.cli            # 真实模型
-#   uv run uvicorn agent_core.server:app --reload --port 8080
+#   uv run python -m app.cli            # REPL
+#   uv run uvicorn app.server:app --reload --port 8080
 #
 # 锁文件:
 #   uv lock   /   uv sync
@@ -21,7 +20,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/agent_core"]
+packages = ["app"]
 
 # ==============================================================================
 # Project metadata
@@ -52,14 +51,12 @@ dev = [
     "mypy>=1.13.0",
 ]
 
-# 后面接 RAG 时再装，现在不需要（见 docs/00-学习路线.md 第 4 步）
-# rag = [
-#     "pgvector>=0.3.0",
-#     "sqlalchemy>=2.0.0",
-# ]
+# M2 之后（Tool Registry 落库）再装：
+#   sqlalchemy[asyncio] / asyncpg / alembic
+# M3 之后（工具召回）再加 pgvector
 
 [project.scripts]
-agent-core = "agent_core.cli:main"
+agent-core = "app.cli:main"
 
 # ==============================================================================
 # Ruff
@@ -67,7 +64,7 @@ agent-core = "agent_core.cli:main"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["app", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM", "S"]
@@ -81,7 +78,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "N"]
 # server.py 内嵌了一个演示页面的 HTML/CSS/JS，长行是排版需要
-"src/agent_core/server.py" = ["E501"]
+"app/server.py" = ["E501"]
 
 # ==============================================================================
 # Mypy
@@ -90,10 +87,10 @@ ignore = [
 python_version = "3.11"
 strict = true
 ignore_missing_imports = true
-mypy_path = "src"
+mypy_path = "."
 # 早期不做全量严格，先把 loop / tools 两块守住
 [[tool.mypy.overrides]]
-module = ["agent_core.server", "agent_core.cli"]
+module = ["app.server", "app.cli"]
 disallow_untyped_defs = false
 
 # ==============================================================================
@@ -104,13 +101,10 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-q"
-markers = [
-    "network: 需要真实 API Key，默认跳过（-m network 才跑）",
-]
 
 # ==============================================================================
 # Coverage
 # ==============================================================================
 [tool.coverage.run]
-source = ["src"]
+source = ["app"]
 omit = ["*/tests/*", "*/__init__.py"]

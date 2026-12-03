@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>agent-core</title>
+<style>
+  :root { color-scheme: light; }
+  body { font: 15px/1.6 -apple-system, system-ui, sans-serif; max-width: 760px;
+         margin: 40px auto; padding: 0 16px; color: #1f2328; background: #fff; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .hint { color: #6b7280; font-size: 13px; margin-bottom: 20px; }
+  #log { border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px;
+         min-height: 260px; white-space: pre-wrap; }
+  .tool { color: #0b6bcb; font-size: 13px; }
+  .step { color: #9ca3af; font-size: 12px; }
+  .cue { color: #b45309; font-size: 12px; }
+  form { display: flex; gap: 8px; margin-top: 12px; }
+  input { flex: 1; padding: 9px 12px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
+  button { padding: 9px 16px; border: 1px solid #d1d5db; border-radius: 8px;
+           background: #f9fafb; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+</style></head>
+<body>
+<h1>agent-core</h1>
+<div class="hint">试一句「北京天气怎么样」—— 会走一次完整的工具调用循环。</div>
+<div id="log">准备就绪。</div>
+<form id="f">
+  <input id="q" value="北京天气怎么样" autocomplete="off">
+  <button id="send">发送</button>
+  <button id="stop" type="button">打断</button>
+</form>
+<script>
+let sid = null, abortCtl = null;
+const log = document.getElementById("log");
+const send = document.getElementById("send");
+function add(text, cls) {
+  const span = document.createElement("span");
+  if (cls) span.className = cls;
+  span.textContent = text;
+  log.appendChild(span);
+  log.scrollTop = log.scrollHeight;
+}
+document.getElementById("stop").onclick = async () => {
+  if (sid) await fetch(`/sessions/${sid}/cancel`, {method: "POST"});
+};
+document.getElementById("f").onsubmit = async (e) => {
+  e.preventDefault();
+  const q = document.getElementById("q").value.trim();
+  if (!q) return;
+  if (!sid) {
+    sid = (await (await fetch("/sessions", {method: "POST"})).json()).session_id;
+  }
+  log.textContent = "";
+  send.disabled = true;
+  abortCtl = new AbortController();
+  const res = await fetch(`/sessions/${sid}/chat`, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({message: q}),
+    signal: abortCtl.signal,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    add(`\n[${err.detail || res.status}]\n`, "cue");
+    send.disabled = false;
+    return;
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, {stream: true});
+    const parts = buf.split("\n\n");
+    buf = parts.pop();
+    for (const block of parts) {
+      const ev = /^event: (.*)$/m.exec(block);
+      const dt = /^data: (.*)$/m.exec(block);
+      if (!ev || !dt) continue;
+      const type = ev[1], data = JSON.parse(dt[1]);
+      if (type === "text") add(data.text);
+      else if (type === "step") add(`\n[第 ${data.step} 轮]\n`, "step");
+      else if (type === "tool_call") add(`\n→ 调用 ${data.name}(${data.arguments})\n`, "tool");
+      else if (type === "tool_result") add(`← ${data.ok ? "成功" : "失败"} ${data.content} (${data.elapsed_ms}ms)\n`, "tool");
+      else if (type === "done") add(`\n[${data.reason} · ${data.steps} 轮]\n`, "cue");
+      else if (type === "error") add(`\n[错误] ${data.message}\n`, "cue");
+    }
+  }
+  send.disabled = false;
+};
+</script>
+</body></html>

@@ -9,7 +9,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .loop import AgentLoop
 from .providers.base import LLMProvider
-from .providers.fake import FakeProvider
 from .providers.openai_compat import OpenAICompatProvider
 from .tools.registry import ToolRegistry, default_registry
 
@@ -28,17 +27,11 @@ class Settings(BaseSettings):
     agent_tool_max_chars: int = 4000
     agent_history_limit: int = 12
 
-    # 离线模式
-    agent_fake: bool = False
-
 
 def build_provider(settings: Settings) -> LLMProvider:
-    if settings.agent_fake:
-        return FakeProvider()
     if not settings.openai_api_key:
         raise RuntimeError(
-            "缺少 OPENAI_API_KEY。想先跑通流程请用离线模式：AGENT_FAKE=1 "
-            "或 uv run python -m agent_core.cli --fake"
+            "缺少 OPENAI_API_KEY：cp .env.example .env，填好 Key / BASE_URL / 模型名再启动。"
         )
     return OpenAICompatProvider(
         model=settings.agent_model,

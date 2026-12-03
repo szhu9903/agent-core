@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import pytest
-
-from agent_core.cancel import CancelToken
-from agent_core.tools.executor import ToolExecutor
-from agent_core.tools.registry import ToolRegistry, build_spec
+from app.cancel import CancelToken
+from app.tools.executor import ToolExecutor
+from app.tools.registry import ToolRegistry, build_spec
 
 
 def _registry() -> ToolRegistry:
@@ -91,7 +90,7 @@ async def test_output_truncated():
 
 
 async def test_cancel_before_execution_raises():
-    from agent_core.cancel import Cancelled
+    from app.cancel import Cancelled
 
     ex = ToolExecutor(_registry())
     token = CancelToken()

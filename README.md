@@ -1,8 +1,10 @@
 # agent-core
 
-一个 **不依赖任何 agent 框架** 的循环内核。核心循环 250 行，全库约 1400 行（含大量注释），把「模型 + 工具 + 状态 + 取消」四件事写干净。
+一个 **不依赖任何 agent 框架** 的循环内核。核心循环 250 行，全库约 1300 行（含大量注释），把「模型 + 工具 + 状态 + 取消」四件事写干净。
 
 它从 [`xiaozhi-esp32-server`](https://github.com/xinnan-tech/xiaozhi-esp32-server) 的语音链路里抽出来：那套代码的**逻辑是对的**（工具循环、五类执行器分发、打断一致性），但形态不适合复用（上帝对象 `Connection`、同步递归无线程上限、状态全在内存）。这个项目保留逻辑、重写形态、补上企业项目必备的三件事：**步数上限、可取消、状态可序列化**。
+
+现在它同时是**一个企业级 Agent 平台的起点**：手写的循环是地基，上面按 [`docs/00-学习路线.md`](docs/00-学习路线.md) 的 M1~M8 逐步长出工具注册表、工具召回、执行网关、检查点、MCP、多 Agent 和治理层。每个里程碑都要「代码 + 测试 + 能讲清的设计理由」三样齐全，不做只跑一次的 demo。
 
 ## 它解决什么问题
 
@@ -14,7 +16,7 @@
                                  出回答
 ```
 
-所有框架（LangGraph / OpenAI Agents SDK / Claude Agent SDK）包装的都是这条循环。**手写过一遍，看框架就不迷糊了**——这是这个项目的唯一目的。
+所有框架（LangGraph / OpenAI Agents SDK / Claude Agent SDK）包装的都是这条循环。**手写过一遍，看框架就不迷糊了**——这是这个项目的起点。
 
 ## 快速开始
 
@@ -22,19 +24,19 @@
 # 1. 环境（uv 会自动建 .venv、按 uv.lock 装依赖）
 uv sync --extra dev
 
-# 2. 离线跑通（不联网、不要 Key，含一次完整工具调用）
-uv run python -m agent_core.cli --fake
+# 2. 填 Key（DeepSeek / 百炼 / 智谱 / vLLM 等 OpenAI 兼容网关都行）
+cp .env.example .env
 
-# 3. 真实模型
-cp .env.example .env      # 填 OPENAI_API_KEY / OPENAI_BASE_URL / AGENT_MODEL
-uv run python -m agent_core.cli
+# 3. 终端里对话
+uv run python -m app.cli
+# 试一句「北京天气怎么样」，会走一次完整的工具调用循环
 
 # 4. 浏览器里看流式
-uv run uvicorn agent_core.server:app --reload --port 8080
-# 打开 http://127.0.0.1:8080 ，输入「北京天气怎么样」
+uv run uvicorn app.server:app --reload --port 8080
+# 打开 http://127.0.0.1:8080
 ```
 
-离线模式下试这句，能看到完整循环：
+一次成功调用的样子：
 
 ```
 你 > 北京天气怎么样
@@ -47,8 +49,10 @@ AI > 我查一下。
 
 ## 目录结构
 
+包直接放在根目录（flat layout，没有 `src/`）。**导入名 `app`、分发名 `agent-core`**，两者刻意不同：`agent-core` / `agent_core` 只差一个字符，一旦混用，报错时根本看不出是路径错还是模块错。
+
 ```
-src/agent_core/
+app/
   loop.py            ← 唯一的编排逻辑：for + max_steps + cancel，产出事件流
   session.py         ← 状态：append-only messages，可 to_dict 存 Redis
   cancel.py          ← 取消令牌（语音打断反哺通用内核的产物）
@@ -56,16 +60,17 @@ src/agent_core/
   providers/
     base.py          ← 抽象：TextDelta / ToolCallDelta / TurnDone 三种分片
     openai_compat.py ← 一个实现覆盖 DeepSeek/百炼/智谱/vLLM/Ollama
-    fake.py          ← 离线桩，也用来给测试打桩
   tools/
     registry.py      ← 函数签名 → JSON Schema，@tool 装饰器即注册
     executor.py      ← 执行 + 超时 + 异常归一（失败也回灌给模型）
     demo.py          ← 两个示例工具（同步 / 异步各一）
   server.py          ← FastAPI + SSE，薄到可以整个换掉
   cli.py             ← REPL
-tests/               ← 全部离线，pytest 直接跑
-docs/                ← ⭐ 学习路线、概念对照、面试问答、深水区专题
+tests/               ← 桩 provider，pytest 不联网、不花钱
+docs/                ← ⭐ 路线图、概念对照、面试问答、深水区专题
 ```
+
+后面长新模块时，**在 `app/` 里加子包**（如 `app/registry/`、`app/retrieval/`），不要再恢复 `src/` 或另开顶层目录。
 
 ## 分层原则（改代码前先看这条）
 
@@ -101,32 +106,27 @@ session.py          （状态：不知道模型也不知道工具）
 
 | 文件 | 内容 |
 |---|---|
-| [`docs/00-学习路线.md`](docs/00-学习路线.md) | 按面试 ROI 排序的路线、三天计划、改什么不改什么 |
+| [`docs/00-学习路线.md`](docs/00-学习路线.md) | ⭐ 总路线：现状盘点 + M1~M8 里程碑（目标 / 交付 / 验收）+ 不能违反的边界 |
 | [`docs/01-概念对照.md`](docs/01-概念对照.md) | Runtime / LangGraph / 网关 / BFF / MCP 到底是什么，对应旧项目哪块 |
 | [`docs/02-从xiaozhi抽取.md`](docs/02-从xiaozhi抽取.md) | 抽什么、扔什么、为什么不能直接复制 Connection |
 | [`docs/03-面试问答.md`](docs/03-面试问答.md) | 十个必问题 + 用本项目作答的版本 |
 | [`docs/04-企业架构与方案.md`](docs/04-企业架构与方案.md) | 设备侧 / App 侧的分层、主流技术选型、2026 框架版图 |
 | [`docs/05-三个深水区.md`](docs/05-三个深水区.md) | 打断一致性、工具结果回灌、provider 抽象与降级 |
-| [`docs/06-五周精读计划.md`](docs/06-五周精读计划.md) | 按天读旧项目代码的 5 周计划（和理解线并行） |
+| [`docs/06-五周精读计划.md`](docs/06-五周精读计划.md) | 按天读旧项目代码的 5 周计划（和 00 的动手线并行） |
 
 `docs/assets/` 放旧项目的流程图：`chat-flow.drawio`（`chat()` 六段主线）、`conn-lifecycle.drawio`（连接生命周期）、`asr-to-text-execution-model.drawio`（音频到文本），都可用 draw.io 打开。
 
 ## 常用命令
 
 ```bash
-make sync       # 装依赖
-make run        # 离线 REPL
+make init       # 建 .env + 装依赖
+make run        # REPL
 make serve      # SSE 服务
-make test       # pytest
+make test       # pytest（不联网）
 make lint       # ruff
 make check      # lint + test
 ```
 
-## 下一步该做什么
+## 下一步
 
-按 `docs/00-学习路线.md` 的顺序，这个骨架之后还剩：
-
-1. **状态外置**：`session.py` 换成 Redis/SQLite 实现（接口不变）
-2. **可观测**：每次 run 打一条结构化 trace（轮数、工具、耗时、token）
-3. **对照实验**：用 LangGraph 重写同一件事，写「它替我做了什么」的对比
-4. **（可选）tool retrieval**：工具超过 20~30 个再做，现在做是过度设计
+按 [`docs/00-学习路线.md`](docs/00-学习路线.md) 走，当前在 **M1**：把内核从"能跑"补成"可观测 + 状态外置"，然后才进 M2 的工具注册表。**先不要做 tool retrieval，也不要提前上 Postgres**——工具不到 30 个、状态还没外置就上这两样，等于给一个还没跑起来的系统加负担。
