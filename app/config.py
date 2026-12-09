@@ -10,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from .loop import AgentLoop
 from .providers.base import LLMProvider
 from .providers.openai_compat import OpenAICompatProvider
+from .store import MemoryStore, SessionStore, SQLiteStore
 from .tools.registry import ToolRegistry, default_registry
 
 
@@ -20,12 +21,19 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_base_url: str | None = None
     agent_model: str = "gpt-4o-mini"
+    # 流式要 token 用量。少数网关不认 stream_options，那就设成 false
+    agent_stream_usage: bool = True
 
     # 内核
     agent_max_steps: int = 5
     agent_tool_timeout: float = 20.0
     agent_tool_max_chars: int = 4000
     agent_history_limit: int = 12
+
+    # 状态与观测
+    agent_store: str = "sqlite"  # sqlite | memory
+    agent_db_path: str = "data/agent.db"
+    agent_trace_path: str = "logs/trace.jsonl"
 
 
 def build_provider(settings: Settings) -> LLMProvider:
@@ -37,7 +45,15 @@ def build_provider(settings: Settings) -> LLMProvider:
         model=settings.agent_model,
         api_key=settings.openai_api_key,
         base_url=settings.openai_base_url,
+        include_usage=settings.agent_stream_usage,
     )
+
+
+def build_store(settings: Settings | None = None) -> SessionStore:
+    settings = settings or Settings()
+    if settings.agent_store.lower() == "memory":
+        return MemoryStore()
+    return SQLiteStore(settings.agent_db_path)
 
 
 def build_loop(

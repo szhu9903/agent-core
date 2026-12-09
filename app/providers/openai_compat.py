@@ -24,11 +24,14 @@ class OpenAICompatProvider:
         base_url: str | None = None,
         temperature: float = 0.7,
         request_timeout: float = 60.0,
+        include_usage: bool = True,
     ) -> None:
         from openai import AsyncOpenAI  # 延迟导入：离线模式下不需要它
 
         self.model = model or "gpt-4o-mini"
         self.temperature = temperature
+        # 流式默认不返回 token 用量，要显式要。极少数网关不认这个字段，可以关掉。
+        self.include_usage = include_usage
         self.client = AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
@@ -47,6 +50,8 @@ class OpenAICompatProvider:
             "temperature": self.temperature,
             "stream": True,
         }
+        if self.include_usage:
+            kwargs["stream_options"] = {"include_usage": True}
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
@@ -57,13 +62,18 @@ class OpenAICompatProvider:
                 if cancel is not None and cancel.cancelled:
                     raise Cancelled(cancel.reason or "cancelled")
 
+                # usage 的位置两种形态都有：
+                #   OpenAI 官方 —— finish 之后单独一个 choices 为空的 chunk
+                #   DeepSeek 等 —— 直接挂在最后一个带 choices 的 chunk 上
+                # 所以先无条件读一次，再看正文
+                usage = getattr(chunk, "usage", None)
+                if usage:
+                    yield TurnDone(
+                        prompt_tokens=usage.prompt_tokens,
+                        completion_tokens=usage.completion_tokens,
+                    )
+
                 if not chunk.choices:
-                    # 有些网关会单独发一个只带 usage 的尾巴
-                    if getattr(chunk, "usage", None):
-                        yield TurnDone(
-                            prompt_tokens=chunk.usage.prompt_tokens,
-                            completion_tokens=chunk.usage.completion_tokens,
-                        )
                     continue
 
                 choice = chunk.choices[0]

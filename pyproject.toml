@@ -100,7 +100,8 @@ disallow_untyped_defs = false
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-q"
+# basetemp 放项目内：tmp_path 不落系统临时目录，清理和排查都方便
+addopts = "-q --basetemp=.pytest_tmp"
 
 # ==============================================================================
 # Coverage

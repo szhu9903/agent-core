@@ -17,9 +17,11 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .cancel import CancelToken
-from .config import Settings, build_loop
+from .config import Settings, build_loop, build_store
 from .loop import AgentLoop
 from .session import Session
+from .store import SessionStore
+from .trace import JsonlSink, TraceRecorder, traced_events
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +30,12 @@ INDEX_HTML = (Path(__file__).parent / "static" / "index.html").read_text(encodin
 
 settings = Settings()
 loop: AgentLoop = build_loop(settings)
+store: SessionStore = build_store(settings)
+trace_sink = JsonlSink(settings.agent_trace_path)
 
 app = FastAPI(title="agent-core", version="0.1.0")
 
-_sessions: dict[str, Session] = {}
+# 会话状态已经外置到 store；这里只留「正在跑的取消令牌」，它本来就是进程内的东西
 _cancels: dict[str, CancelToken] = {}
 
 
@@ -49,7 +53,7 @@ async def healthz() -> dict[str, Any]:
         "ok": True,
         "model": settings.agent_model,
         "max_steps": settings.agent_max_steps,
-        "sessions": len(_sessions),
+        "store": settings.agent_store,
     }
 
 
@@ -61,13 +65,13 @@ async def index() -> str:
 @app.post("/sessions")
 async def create_session() -> dict[str, str]:
     session = Session()
-    _sessions[session.id] = session
+    store.save(session)
     return {"session_id": session.id}
 
 
 @app.get("/sessions/{session_id}")
 async def get_session(session_id: str) -> dict[str, Any]:
-    session = _sessions.get(session_id)
+    session = store.get(session_id)
     if session is None:
         raise HTTPException(404, "session not found")
     return session.to_dict()
@@ -75,7 +79,7 @@ async def get_session(session_id: str) -> dict[str, Any]:
 
 @app.delete("/sessions/{session_id}")
 async def delete_session(session_id: str) -> dict[str, bool]:
-    _sessions.pop(session_id, None)
+    store.delete(session_id)
     _cancels.pop(session_id, None)
     return {"deleted": True}
 
@@ -92,7 +96,7 @@ async def cancel(session_id: str) -> dict[str, bool]:
 
 @app.post("/sessions/{session_id}/chat")
 async def chat(session_id: str, payload: ChatRequest) -> StreamingResponse:
-    session = _sessions.get(session_id)
+    session = store.get(session_id)
     if session is None:
         raise HTTPException(404, "session not found")
 
@@ -104,15 +108,23 @@ async def chat(session_id: str, payload: ChatRequest) -> StreamingResponse:
 
     cancel_token = CancelToken()
     _cancels[session_id] = cancel_token
+    recorder = TraceRecorder(session_id=session_id, sink=trace_sink)
 
     async def event_stream() -> AsyncIterator[str]:
         try:
-            async for event in loop.run(session, payload.message, cancel=cancel_token):
+            async for event in traced_events(
+                loop.run(session, payload.message, cancel=cancel_token), recorder
+            ):
                 yield _sse(event.type, event.data)
         except Exception as exc:  # noqa: BLE001
             logger.exception("loop crashed")
             yield _sse("error", {"message": str(exc)})
         finally:
+            # 无论正常结束、取消还是客户端断开，都把这轮写过的消息存下来
+            try:
+                store.save(session)
+            except Exception:  # noqa: BLE001 —— 存储故障不能掩盖真正的错误
+                logger.exception("会话保存失败 session=%s", session_id)
             # 只注销「自己的」登记：同一会话若已被新请求顶替，删的会是别人的 token
             if _cancels.get(session_id) is cancel_token:
                 _cancels.pop(session_id, None)

@@ -18,6 +18,7 @@ import sys
 from .cancel import CancelToken
 from .config import Settings, build_loop
 from .session import Session
+from .trace import JsonlSink, TraceRecorder, traced_events
 
 
 async def _repl(max_steps: int | None) -> None:
@@ -26,8 +27,11 @@ async def _repl(max_steps: int | None) -> None:
     if max_steps:
         loop.max_steps = max_steps
 
+    trace_sink = JsonlSink(settings.agent_trace_path)
+
     print(f"agent-core · {settings.agent_model} · max_steps={loop.max_steps} · /quit 退出")
-    print(f"工具：{', '.join(loop.registry.names()) or '（无）'}\n")
+    print(f"工具：{', '.join(loop.registry.names()) or '（无）'}")
+    print(f"trace：{settings.agent_trace_path}\n")
 
     session = Session()
     while True:
@@ -52,8 +56,9 @@ async def _repl(max_steps: int | None) -> None:
             continue
 
         cancel = CancelToken()
+        recorder = TraceRecorder(session_id=session.id, sink=trace_sink)
         print("AI > ", end="", flush=True)
-        async for event in loop.run(session, line, cancel=cancel):
+        async for event in traced_events(loop.run(session, line, cancel=cancel), recorder):
             if event.type == "text":
                 print(event.data["text"], end="", flush=True)
             elif event.type == "step" and event.data["step"] > 1:
@@ -66,9 +71,11 @@ async def _repl(max_steps: int | None) -> None:
             elif event.type == "error":
                 print(f"\n     [错误] {event.data['message']}", flush=True)
             elif event.type == "done":
+                tokens = event.data.get("usage", {}).get("total_tokens", 0)
                 print(
                     f"\n     [{event.data['reason']} · {event.data['steps']} 轮 · "
-                    f"{event.data['tool_used'] and '用过工具' or '未用工具'}]\n"
+                    f"{event.data['tool_used'] and '用过工具' or '未用工具'} · "
+                    f"{tokens} tok]\n"
                 )
 
 

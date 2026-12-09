@@ -21,6 +21,7 @@ wheels/
 
 # 测试 / 工具缓存
 .pytest_cache/
+.pytest_tmp/
 .ruff_cache/
 .mypy_cache/
 .coverage
@@ -30,6 +31,7 @@ htmlcov/
 *.log
 sessions.json
 data/
+logs/
 
 # 本地工作区笔记 / 记忆（不入库）
 .workbuddy/

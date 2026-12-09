@@ -10,6 +10,7 @@ from app.loop import AgentLoop
 from app.providers.base import Chunk, TextDelta, ToolCallDelta, TurnDone
 from app.session import Session
 from app.tools.registry import ToolRegistry, build_spec
+from app.trace import MemorySink, TraceRecorder, traced_events
 
 
 class TextOnly:
@@ -78,6 +79,34 @@ class UnknownTool:
             return
         yield TextDelta("抱歉，查不到。")
         yield TurnDone(finish_reason="stop")
+
+
+class BrokenProvider:
+    """模拟鉴权失败 / 网络错误：stream 一开始就抛。"""
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        cancel: CancelToken | None = None,
+    ) -> AsyncIterator[Chunk]:
+        if False:  # 让这个方法成为 async generator
+            yield TextDelta("")
+        raise RuntimeError("401 unauthorized")
+
+
+class UsageTail:
+    """真实的 OpenAI 形态：finish_reason 一个 chunk，usage 是之后单独一个。"""
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        cancel: CancelToken | None = None,
+    ) -> AsyncIterator[Chunk]:
+        yield TextDelta("好的。")
+        yield TurnDone(finish_reason="stop")
+        yield TurnDone(prompt_tokens=10, completion_tokens=5)
 
 
 def _loop(provider: Any = None, max_steps: int = 5) -> AgentLoop:
@@ -164,3 +193,148 @@ async def test_unknown_tool_is_fed_back_not_raised():
     assert result.data["ok"] is False
     assert "不存在" in result.data["content"]
     assert events[-1].data["reason"] == "completed"
+
+
+async def test_llm_error_ends_with_done_not_silence():
+    """模型侧失败也要有明确结局，不能只发一个 error 就没了。"""
+    loop = _loop(BrokenProvider())
+    events = await _collect(loop, Session(), "你好")
+
+    assert [e.type for e in events][-2:] == ["error", "done"]
+    assert events[-1].data["reason"] == "llm_error"
+    assert "401" in events[-1].data["error"]
+
+
+async def test_usage_tail_is_not_dropped():
+    """usage 是 finish_reason 之后单独来的，提前 break 就丢了。"""
+    loop = _loop(UsageTail())
+    events = await _collect(loop, Session(), "你好")
+
+    assert events[-1].data["usage"] == {"prompt_tokens": 10, "completion_tokens": 5}
+
+
+async def test_traced_run_writes_one_record():
+    sink = MemorySink()
+    loop = _loop()
+    session = Session()
+    recorder = TraceRecorder(session_id=session.id, sink=sink)
+
+    events = [e async for e in traced_events(loop.run(session, "北京天气"), recorder)]
+
+    assert events[-1].data["reason"] == "completed"
+    assert len(sink.records) == 1
+    record = sink.records[0]
+    assert record["reason"] == "completed"
+    assert record["tools"][0]["name"] == "get_weather"
+    assert len(record["steps"]) == 2
+    assert record["ttft_ms"] is not None
+
+
+class TwoToolsInOneTurn:
+    """一次下发两个工具调用 —— 模型"并行"要两个工具时的真实形态。"""
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        cancel: CancelToken | None = None,
+    ) -> AsyncIterator[Chunk]:
+        if not any(m.get("role") == "tool" for m in messages):
+            yield ToolCallDelta(index=0, id="c1", name="trip", arguments='{"who": "甲"}')
+            yield ToolCallDelta(index=1, id="c2", name="trip", arguments='{"who": "乙"}')
+            yield TurnDone(finish_reason="tool_calls")
+            return
+        yield TextDelta("好。")
+        yield TurnDone(finish_reason="stop")
+
+
+def _pairs_ok(messages: list[dict[str, Any]]) -> bool:
+    """每个 tool_call 都有对应结果，且没有孤立 tool 消息。"""
+    asked = [
+        c["id"]
+        for m in messages
+        if m.get("role") == "assistant" and m.get("tool_calls")
+        for c in m["tool_calls"]
+    ]
+    answered = [m["tool_call_id"] for m in messages if m.get("role") == "tool"]
+    return sorted(asked) == sorted(answered)
+
+
+async def test_cancel_between_two_tools_leaves_paired_history():
+    """第一个工具执行中被打断 → 第二个补占位，历史必须自身完整。
+
+    这是第三道自测题的回归：模型一次要两个工具时打断，assistant 里写着两个
+    call，只回填了一个，剩下的不补就是坏消息，下一次请求直接 400。
+    """
+    cancel = CancelToken()
+    registry = ToolRegistry()
+
+    def trip(who: str) -> str:
+        """走到目的地。
+
+        :param who: 谁
+        """
+        cancel.cancel("user_abort")  # 模拟执行中途被打断
+        return f"{who} 到了"
+
+    registry.register(build_spec(trip))
+    loop = AgentLoop(TwoToolsInOneTurn(), registry)
+    session = Session()
+
+    events = [e async for e in loop.run(session, "两个人一起走", cancel=cancel)]
+
+    assert events[-1].data["reason"] == "cancelled"
+    assert [e.type for e in events].count("tool_result") == 1  # 第二个没执行
+
+    roles = [m["role"] for m in session.messages]
+    assert roles == ["user", "assistant", "tool", "tool"]
+
+    assert session.messages[2]["tool_call_id"] == "c1"
+    assert "到了" in session.messages[2]["content"]
+    assert session.messages[3]["tool_call_id"] == "c2"
+    assert "中断" in session.messages[3]["content"]
+
+    # 关键：不靠清理函数兜底，历史本身就是合法的
+    assert _pairs_ok(session.messages)
+
+
+def test_dangling_tool_calls_dropped_when_tail_is_tool():
+    """末尾是 tool 消息的悬挂也要剔除 —— 旧实现只看最后一条，这种形态会漏。"""
+    session = Session()
+    session.append({"role": "user", "content": "查两件事"})
+    session.append(
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "a", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "b", "arguments": "{}"}},
+            ],
+        }
+    )
+    session.append({"role": "tool", "tool_call_id": "c1", "content": "A"})
+
+    assert [m["role"] for m in session.build_messages()] == ["system", "user"]
+
+
+def test_complete_pair_survives_repair():
+    """配齐的往返不能被误删。"""
+    session = Session()
+    session.append({"role": "user", "content": "查"})
+    session.append(
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "a", "arguments": "{}"}},
+            ],
+        }
+    )
+    session.append({"role": "tool", "tool_call_id": "c1", "content": "A"})
+
+    assert [m["role"] for m in session.build_messages()] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+    ]
