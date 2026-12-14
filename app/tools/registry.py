@@ -11,7 +11,7 @@ import contextlib
 import inspect
 import re
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -34,7 +34,9 @@ class ToolSpec:
     name: str
     description: str
     parameters: dict[str, Any]
-    func: Callable[..., Any]
+    # 从数据库加载的工具，执行代码可能解析不到（http / mcp 执行器还没实现）
+    func: Callable[..., Any] | None
+    version: int = 1
 
     def to_schema(self) -> dict[str, Any]:
         """转成 OpenAI tools 数组里的一个元素。"""
@@ -132,6 +134,17 @@ class ToolRegistry:
 
     def register(self, spec: ToolSpec) -> None:
         self._specs[spec.name] = spec
+
+    def load(self, specs: Iterable[ToolSpec]) -> None:
+        """整表替换。
+
+        注意是**原地替换内容**，不是换一个 ToolRegistry 对象：ToolExecutor 构造时
+        就拿着这个注册表的引用，换对象它还是指向旧的。服务端热重载靠这一点生效。
+        """
+        self._specs = {s.name: s for s in specs}
+
+    def specs(self) -> list[ToolSpec]:
+        return list(self._specs.values())
 
     def get(self, name: str) -> ToolSpec | None:
         return self._specs.get(name)

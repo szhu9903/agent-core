@@ -7,11 +7,14 @@ from __future__ import annotations
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .db import build_engine
+from .db.repository import ToolRepository
 from .loop import AgentLoop
 from .providers.base import LLMProvider
 from .providers.openai_compat import OpenAICompatProvider
 from .store import MemoryStore, SessionStore, SQLiteStore
-from .tools.registry import ToolRegistry, default_registry
+from .tools.loader import spec_from_row
+from .tools.registry import ToolRegistry
 
 
 class Settings(BaseSettings):
@@ -35,6 +38,9 @@ class Settings(BaseSettings):
     agent_db_path: str = "data/agent.db"
     agent_trace_path: str = "logs/trace.jsonl"
 
+    # 数据库 postgresql+psycopg://user:pass@host:5432/dbname
+    agent_database_url: str = ""
+
 
 def build_provider(settings: Settings) -> LLMProvider:
     if not settings.openai_api_key:
@@ -56,6 +62,38 @@ def build_store(settings: Settings | None = None) -> SessionStore:
     return SQLiteStore(settings.agent_db_path)
 
 
+def build_repo(settings: Settings | None = None) -> ToolRepository:
+    settings = settings or Settings()
+    if not settings.agent_database_url:
+        raise RuntimeError(
+            "缺少 AGENT_DATABASE_URL：在 .env 里填上"
+            " postgresql+psycopg://user:pass@host:5432/dbname。"
+        )
+    return ToolRepository(build_engine(settings.agent_database_url))
+
+
+def build_registry(
+    settings: Settings | None = None,
+    repo: ToolRepository | None = None,
+) -> ToolRegistry:
+    """从数据库装载工具。启用中的工具，各取最新版本。
+
+    数据库连不上时直接抛错
+    """
+    repo = repo or build_repo(settings)
+    try:
+        rows = repo.enabled_specs()
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(
+            f"读不到工具表：{exc}。确认 PG 已启动、表已建好"
+            "（psql -f app/db/schema.sql）。"
+        ) from exc
+
+    registry = ToolRegistry()
+    registry.load([spec_from_row(row) for row in rows])
+    return registry
+
+
 def build_loop(
     settings: Settings | None = None,
     registry: ToolRegistry | None = None,
@@ -64,7 +102,7 @@ def build_loop(
     settings = settings or Settings()
     return AgentLoop(
         provider=provider or build_provider(settings),
-        registry=registry or default_registry(),
+        registry=registry or build_registry(settings),
         max_steps=settings.agent_max_steps,
         tool_timeout=settings.agent_tool_timeout,
         tool_max_chars=settings.agent_tool_max_chars,

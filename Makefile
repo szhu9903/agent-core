@@ -3,7 +3,7 @@
 # 所有命令通过 uv run 执行，自动使用 .venv 和 .env，不需要手动 activate。
 # ==============================================================================
 
-.PHONY: help init sync lock lint fmt type-check test test-cov run serve clean check
+.PHONY: help init sync lock lint fmt type-check test test-cov run serve clean check db-seed
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 help:  ## 显示所有可用命令
@@ -46,6 +46,13 @@ test-cov:  ## 带覆盖率
 	uv run pytest --cov=app --cov-report=term-missing
 
 check: lint test  ## lint + test（提交前跑这个）
+
+# ==============================================================================
+# 数据库（M2：工具定义存 PG）
+# ==============================================================================
+
+db-seed:  ## 把内置工具定义写进库（表需先手工建好：psql -f app/db/schema.sql）
+	uv run python -m app.db.seed_tools
 
 # ==============================================================================
 # 运行

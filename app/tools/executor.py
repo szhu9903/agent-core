@@ -74,6 +74,14 @@ class ToolExecutor:
                 "unknown_tool",
             )
 
+        if spec.func is None:
+            # 定义在库里，但执行器解析不到（http / mcp 还没实现，或 target 写错）
+            return done(
+                False,
+                f"错误：工具 {name} 的执行器尚未实现，请检查它的 executor 配置。",
+                "executor_not_implemented",
+            )
+
         args = self._parse_args(arguments_json)
         if isinstance(args, str):  # 解析失败，第一层返回错误说明
             return done(False, args, "bad_arguments")

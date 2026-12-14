@@ -63,7 +63,13 @@ app/
   tools/
     registry.py      ← 函数签名 → JSON Schema，@tool 装饰器即注册
     executor.py      ← 执行 + 超时 + 异常归一（失败也回灌给模型）
-    demo.py          ← 两个示例工具（同步 / 异步各一）
+    loader.py        ← executor 引用（模块:函数）→ 可调用对象
+    biz/             ← 业务工具：订单 / 库存 / 报表 / 通知
+    general/         ← 通用工具：天气 / 笔记（同步、异步各一）
+  db/
+    schema.sql       ← 建表语句（tools / tool_versions），手工执行
+    repository.py    ← 唯一的 SQL 出口（原生 SQL，不用 ORM）
+    seed_tools.py    ← make db-seed，把 @tool 函数灌进库，幂等
   server.py          ← FastAPI + SSE，薄到可以整个换掉
   cli.py             ← REPL
 tests/               ← 桩 provider，pytest 不联网、不花钱

@@ -14,13 +14,15 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .cancel import CancelToken
-from .config import Settings, build_loop, build_store
+from .config import Settings, build_loop, build_registry, build_repo, build_store
+from .db.repository import ToolExists, ToolNotFound, ToolRepository
 from .loop import AgentLoop
 from .session import Session
 from .store import SessionStore
+from .tools.loader import spec_from_row
 from .trace import JsonlSink, TraceRecorder, traced_events
 
 logger = logging.getLogger(__name__)
@@ -29,8 +31,10 @@ logger = logging.getLogger(__name__)
 INDEX_HTML = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
 
 settings = Settings()
-loop: AgentLoop = build_loop(settings)
 store: SessionStore = build_store(settings)
+repo: ToolRepository = build_repo(settings)
+# 工具不再来自代码里的全局注册表，而是从数据库装载（启动时读一次快照）
+loop: AgentLoop = build_loop(settings, registry=build_registry(settings, repo))
 trace_sink = JsonlSink(settings.agent_trace_path)
 
 app = FastAPI(title="agent-core", version="0.1.0")
@@ -41,6 +45,31 @@ _cancels: dict[str, CancelToken] = {}
 
 class ChatRequest(BaseModel):
     message: str
+
+
+class ToolCreateRequest(BaseModel):
+    name: str = Field(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+    description: str = ""
+    input_schema: dict[str, Any]
+    executor: dict[str, Any]
+
+
+class ToolVersionRequest(BaseModel):
+    input_schema: dict[str, Any]
+    executor: dict[str, Any]
+
+
+class ToolPatchRequest(BaseModel):
+    enabled: bool
+
+
+def _reload_tools() -> None:
+    """工具表变了，把内存快照重载一遍 —— 不用重启进程。
+
+    注意重载的是**同一个** registry 对象的内容，ToolExecutor 手里拿着它的引用，
+    所以这里不需要重建 loop。
+    """
+    loop.registry.load([spec_from_row(row) for row in repo.enabled_specs()])
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -54,12 +83,57 @@ async def healthz() -> dict[str, Any]:
         "model": settings.agent_model,
         "max_steps": settings.agent_max_steps,
         "store": settings.agent_store,
+        "tools": len(loop.registry),
     }
 
 
 @app.get("/", response_class=HTMLResponse)
 async def index() -> str:
     return INDEX_HTML
+
+
+# ---------------------------------------------------------------- 工具管理（M2）
+
+
+@app.get("/tools")
+async def list_tools(enabled_only: bool = False) -> list[dict[str, Any]]:
+    return repo.list_tools(enabled_only=enabled_only)
+
+
+@app.post("/tools", status_code=201)
+async def create_tool(payload: ToolCreateRequest) -> dict[str, Any]:
+    """建工具 + v1。定义进库即生效，Agent 不用改代码、不用重启。"""
+    try:
+        repo.create_tool(
+            name=payload.name,
+            description=payload.description,
+            input_schema=payload.input_schema,
+            executor=payload.executor,
+        )
+    except ToolExists:
+        raise HTTPException(409, f"工具 {payload.name} 已存在，改定义请发新版本") from None
+    _reload_tools()
+    return {"name": payload.name, "version": 1}
+
+
+@app.post("/tools/{name}/versions", status_code=201)
+async def publish_tool_version(name: str, payload: ToolVersionRequest) -> dict[str, Any]:
+    """发新版本。旧版本不删不改，按版本号还能查回来。"""
+    try:
+        version = repo.publish_version(name, payload.input_schema, payload.executor)
+    except ToolNotFound:
+        raise HTTPException(404, f"工具 {name} 不存在") from None
+    _reload_tools()
+    return {"name": name, "version": version}
+
+
+@app.patch("/tools/{name}")
+async def patch_tool(name: str, payload: ToolPatchRequest) -> dict[str, Any]:
+    """启用 / 停用。停用后模型立刻看不到了（schema 不再下发）。"""
+    if not repo.set_enabled(name, payload.enabled):
+        raise HTTPException(404, f"工具 {name} 不存在")
+    _reload_tools()
+    return {"name": name, "enabled": payload.enabled}
 
 
 @app.post("/sessions")

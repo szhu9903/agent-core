@@ -40,6 +40,8 @@ dependencies = [
     # 配置 / 校验
     "pydantic>=2.9.0",
     "pydantic-settings>=2.6.0",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
 ]
 
 [project.optional-dependencies]

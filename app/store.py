@@ -66,7 +66,8 @@ class SQLiteStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(self.path, check_same_thread=False) # 允许别的线程拿着同一个连接对象来 execute
+        # 允许别的线程拿着同一个连接对象来 execute
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
         with self._lock:
             self._conn.execute(_SCHEMA)
             self._conn.commit()
