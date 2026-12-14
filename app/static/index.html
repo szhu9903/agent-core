@@ -12,6 +12,7 @@
   .tool { color: #0b6bcb; font-size: 13px; }
   .step { color: #9ca3af; font-size: 12px; }
   .cue { color: #b45309; font-size: 12px; }
+  .me { color: #111827; font-weight: 600; }
   form { display: flex; gap: 8px; margin-top: 12px; }
   input { flex: 1; padding: 9px 12px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
   button { padding: 9px 16px; border: 1px solid #d1d5db; border-radius: 8px;
@@ -47,8 +48,9 @@ document.getElementById("f").onsubmit = async (e) => {
   if (!q) return;
   if (!sid) {
     sid = (await (await fetch("/sessions", {method: "POST"})).json()).session_id;
+    log.textContent = "";  // 只在新建会话时清屏，后续轮次接着往下写
   }
-  log.textContent = "";
+  add(`\n你 > ${q}\n`, "me");
   send.disabled = true;
   abortCtl = new AbortController();
   const res = await fetch(`/sessions/${sid}/chat`, {
