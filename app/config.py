@@ -9,12 +9,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .db import build_engine
 from .db.repository import ToolRepository
+from .embedding import Embedder, LocalEmbedder
 from .loop import AgentLoop
 from .providers.base import LLMProvider
 from .providers.openai_compat import OpenAICompatProvider
 from .store import MemoryStore, SessionStore, SQLiteStore
 from .tools.loader import spec_from_row
 from .tools.registry import ToolRegistry
+from .tools.retrieval import ToolRetriever
 
 
 class Settings(BaseSettings):
@@ -40,6 +42,10 @@ class Settings(BaseSettings):
 
     # 数据库 postgresql+psycopg://user:pass@host:5432/dbname
     agent_database_url: str = ""
+
+    # 工具召回（M3）：本地 embedding 模型 + 每轮发给模型的候选工具数
+    agent_embed_model: str = "BAAI/bge-small-zh-v1.5"
+    agent_recall_top_k: int = 8
 
 
 def build_provider(settings: Settings) -> LLMProvider:
@@ -94,17 +100,42 @@ def build_registry(
     return registry
 
 
+def build_embedder(settings: Settings | None = None) -> Embedder:
+    settings = settings or Settings()
+    return LocalEmbedder(settings.agent_embed_model)
+
+
+def build_retriever(
+    settings: Settings | None = None,
+    repo: ToolRepository | None = None,
+    registry: ToolRegistry | None = None,
+) -> ToolRetriever:
+    settings = settings or Settings()
+    repo = repo or build_repo(settings)
+    registry = registry or build_registry(settings, repo)
+    return ToolRetriever(
+        repo=repo,
+        embedder=build_embedder(settings),
+        registry=registry,
+        top_k=settings.agent_recall_top_k,
+    )
+
+
 def build_loop(
     settings: Settings | None = None,
     registry: ToolRegistry | None = None,
     provider: LLMProvider | None = None,
+    repo: ToolRepository | None = None,
 ) -> AgentLoop:
     settings = settings or Settings()
+    repo = repo or build_repo(settings)
+    registry = registry or build_registry(settings, repo)
     return AgentLoop(
         provider=provider or build_provider(settings),
-        registry=registry or build_registry(settings),
+        registry=registry,
         max_steps=settings.agent_max_steps,
         tool_timeout=settings.agent_tool_timeout,
         tool_max_chars=settings.agent_tool_max_chars,
         history_limit=settings.agent_history_limit,
+        retriever=build_retriever(settings, repo=repo, registry=registry),
     )

@@ -26,6 +26,7 @@ from .providers.base import LLMProvider, TextDelta, ToolCallDelta, TurnDone
 from .session import Session
 from .tools.executor import ToolExecutor
 from .tools.registry import ToolRegistry
+from .tools.retrieval import ToolRetriever
 
 logger = logging.getLogger(__name__)
 
@@ -57,11 +58,13 @@ class AgentLoop:
         tool_timeout: float = 20.0,
         tool_max_chars: int = 4000,
         history_limit: int = 12,
+        retriever: ToolRetriever | None = None,
     ) -> None:
         self.provider = provider
         self.registry = registry
         self.max_steps = max_steps
         self.history_limit = history_limit
+        self.retriever = retriever
         self.executor = ToolExecutor(registry, timeout=tool_timeout, max_chars=tool_max_chars)
 
     # ================================================================== 主循环
@@ -74,6 +77,8 @@ class AgentLoop:
     ) -> AsyncIterator[LoopEvent]:
         cancel = cancel or CancelToken()
         session.append_user(user_input)
+        # 每轮用户输入只召回一次：候选工具固定，后续步骤（工具结果回灌）沿用同一份
+        tool_schemas = await self._select_tools(user_input)
 
         spoken: list[str] = []  # 已经说出口的文字（跨多轮累积）
         tool_used = False
@@ -89,7 +94,7 @@ class AgentLoop:
             calls: list[dict[str, Any]] = []
             usage: dict[str, int] = {}
             try:
-                async for kind, payload in self._turn(session, step, cancel):
+                async for kind, payload in self._turn(session, step, cancel, tool_schemas):
                     if kind == "text":
                         text_parts.append(payload)
                         yield LoopEvent("text", {"text": payload})
@@ -185,11 +190,19 @@ class AgentLoop:
 
     # ================================================================== 内部
 
+    async def _select_tools(self, user_input: str) -> list[dict[str, Any]] | None:
+        """决定本轮发给模型的工具 schema：有召回器就召回，没有就全量下发。"""
+        if self.retriever is None:
+            return self.registry.schemas() or None
+        specs = await self.retriever.retrieve(user_input)
+        return [spec.to_schema() for spec in specs] or None
+
     async def _turn(
         self,
         session: Session,
         step: int,
         cancel: CancelToken,
+        tool_schemas: list[dict[str, Any]] | None,
     ) -> AsyncIterator[tuple[str, Any]]:
         """跑一轮流式生成。
 
@@ -206,7 +219,7 @@ class AgentLoop:
 
         async for chunk in self.provider.stream(
             session.build_messages(self.history_limit),
-            tools=self.registry.schemas() or None,
+            tools=tool_schemas,
             cancel=cancel,
         ):
             if isinstance(chunk, TextDelta):

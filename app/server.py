@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .cancel import CancelToken
-from .config import Settings, build_loop, build_registry, build_repo, build_store
+from .config import Settings, build_loop, build_repo, build_store
 from .db.repository import ToolExists, ToolNotFound, ToolRepository
 from .loop import AgentLoop
 from .session import Session
@@ -34,7 +34,7 @@ settings = Settings()
 store: SessionStore = build_store(settings)
 repo: ToolRepository = build_repo(settings)
 # 工具不再来自代码里的全局注册表，而是从数据库装载（启动时读一次快照）
-loop: AgentLoop = build_loop(settings, registry=build_registry(settings, repo))
+loop: AgentLoop = build_loop(settings, repo=repo)
 trace_sink = JsonlSink(settings.agent_trace_path)
 
 app = FastAPI(title="agent-core", version="0.1.0")

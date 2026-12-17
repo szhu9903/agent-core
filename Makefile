@@ -3,7 +3,7 @@
 # 所有命令通过 uv run 执行，自动使用 .venv 和 .env，不需要手动 activate。
 # ==============================================================================
 
-.PHONY: help init sync lock lint fmt type-check test test-cov run serve clean check db-seed
+.PHONY: help init sync lock lint fmt type-check test test-cov run serve clean check db-seed embed-tools
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 help:  ## 显示所有可用命令
@@ -53,6 +53,9 @@ check: lint test  ## lint + test（提交前跑这个）
 
 db-seed:  ## 把内置工具定义写进库（表需先手工建好：psql -f app/db/schema.sql）
 	uv run python -m app.db.seed_tools
+
+embed-tools:  ## 为启用工具算描述向量（需先建好 tool_embeddings 表）
+	uv run python -m app.db.embed_tools
 
 # ==============================================================================
 # 运行

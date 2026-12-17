@@ -28,6 +28,11 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _vec(values: list[float]) -> str:
+    """pgvector 的文本输入格式：[0.1,0.2,...]，由 `CAST(... AS vector)` 转。"""
+    return json.dumps([float(v) for v in values])
+
+
 class ToolRepository:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
@@ -117,6 +122,26 @@ class ToolRepository:
             ).first()
         return row is not None
 
+    def replace_embeddings(self, items: list[tuple[int, list[float]]]) -> int:
+        """整表替换向量：先清空再写入，同一事务。
+
+        向量是派生数据，全量重算最简单；工具新增 / 改描述 / 换模型后重跑一次即可。
+        """
+        with self.engine.begin() as conn:
+            conn.execute(text("DELETE FROM tool_embeddings"))
+            if items:
+                conn.execute(
+                    text(
+                        "INSERT INTO tool_embeddings (tool_version_id, embedding)"
+                        " VALUES (:tool_version_id, CAST(:embedding AS vector))"
+                    ),
+                    [
+                        {"tool_version_id": vid, "embedding": _vec(vec)}
+                        for vid, vec in items
+                    ],
+                )
+        return len(items)
+
     # ------------------------------------------------------------------ 读
 
     def list_tools(self, enabled_only: bool = False) -> list[dict[str, Any]]:
@@ -154,7 +179,7 @@ class ToolRepository:
         return dict(row) if row else None
 
     def enabled_specs(self) -> list[dict[str, Any]]:
-        """每个启用工具的**最新版本**。注册表启动时就加载这一份。
+        """每个启用工具的**最新版本**。注册表加载、算向量都用这一份。
 
         LATERAL 子查询是「每组取最新一行」，比 `WHERE version = (SELECT MAX...)`
         少扫一遍，也不会因为并列版本取到两行。
@@ -162,16 +187,61 @@ class ToolRepository:
         with self.engine.connect() as conn:
             rows = conn.execute(
                 text(
-                    "SELECT t.name, t.description, v.version,"
+                    "SELECT v.id AS tool_version_id, t.name, t.description, v.version,"
                     "       v.input_schema, v.executor"
                     " FROM tools t"
                     " JOIN LATERAL ("
-                    "     SELECT version, input_schema, executor FROM tool_versions"
+                    "     SELECT id, version, input_schema, executor FROM tool_versions"
                     "     WHERE tool_id = t.id ORDER BY version DESC LIMIT 1"
                     " ) v ON true"
                     " WHERE t.enabled"
                     " ORDER BY t.name"
                 )
+            ).mappings().all()
+        return [dict(r) for r in rows]
+
+    def literal_search(self, query: str, limit: int) -> list[dict[str, Any]]:
+        """字面召回：pg_trgm 的 word_similarity，字符三元组重叠。
+
+        用 word_similarity 而不是 similarity：后者拿整段描述和短 query 比，长描述会把
+        分数稀释到接近 0；word_similarity 找的是「描述里跟 query 最像的那一段」。
+        """
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT t.name,"
+                    "       word_similarity(:q, t.name || ' ' || t.description) AS score"
+                    " FROM tools t"
+                    " WHERE t.enabled"
+                    "   AND word_similarity(:q, t.name || ' ' || t.description) > 0"
+                    " ORDER BY score DESC"
+                    " LIMIT :limit"
+                ),
+                {"q": query, "limit": limit},
+            ).mappings().all()
+        return [dict(r) for r in rows]
+
+    def vector_search(self, query_vector: list[float], limit: int) -> list[dict[str, Any]]:
+        """向量召回：启用工具最新版本的向量，按余弦距离取最近的 limit 个。
+
+        `<=>` 是 pgvector 的余弦距离（0 相同 ~ 2 相反），1 - 距离 = 余弦相似度。
+        """
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT t.name,"
+                    "       1 - (e.embedding <=> CAST(:q AS vector)) AS score"
+                    " FROM tools t"
+                    " JOIN LATERAL ("
+                    "     SELECT id FROM tool_versions"
+                    "     WHERE tool_id = t.id ORDER BY version DESC LIMIT 1"
+                    " ) v ON true"
+                    " JOIN tool_embeddings e ON e.tool_version_id = v.id"
+                    " WHERE t.enabled"
+                    " ORDER BY e.embedding <=> CAST(:q AS vector)"
+                    " LIMIT :limit"
+                ),
+                {"q": _vec(query_vector), "limit": limit},
             ).mappings().all()
         return [dict(r) for r in rows]
 
