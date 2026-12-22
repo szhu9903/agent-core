@@ -54,7 +54,7 @@ def check_stock(sku: str) -> str:
     return f"{sku} {item['name']} 当前库存 {item['qty']}"
 
 
-@tool()
+@tool(risk_level="high")
 def adjust_stock(sku: str, delta: int) -> str:
     """调整库存数量，正数入库、负数出库。
 
@@ -87,7 +87,7 @@ def list_low_stock(threshold: int = 10) -> str:
     return "\n".join(low)
 
 
-@tool()
+@tool(risk_level="high")
 def stock_in(sku: str, qty: int) -> str:
     """商品入库，增加库存。
 
@@ -103,7 +103,7 @@ def stock_in(sku: str, qty: int) -> str:
     return f"{sku} {item['name']} 入库 {qty}，当前库存 {item['qty']}"
 
 
-@tool()
+@tool(risk_level="high")
 def stock_out(sku: str, qty: int) -> str:
     """商品出库，减少库存。
 
@@ -169,7 +169,7 @@ def get_stock_by_warehouse(sku: str, warehouse: str) -> str:
     return f"{warehouse} 的 {sku} {item['name']} 库存 {item['qty']}"
 
 
-@tool()
+@tool(risk_level="high")
 def transfer_stock(sku: str, from_warehouse: str, to_warehouse: str, qty: int) -> str:
     """在两个仓库之间调拨库存。
 
@@ -244,7 +244,7 @@ def create_sku(name: str, category: str, price: float) -> str:
     return f"已创建商品 {sku}：{name}，分类 {category}，售价 {price} 元"
 
 
-@tool()
+@tool(risk_level="high")
 def stock_take(sku: str, actual_qty: int) -> str:
     """盘点：按实际清点数量修正库存。
 

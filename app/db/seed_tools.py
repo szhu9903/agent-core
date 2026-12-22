@@ -35,6 +35,7 @@ def seed(engine: Engine) -> list[str]:
                 description=spec.description,
                 input_schema=spec.parameters,
                 executor={"kind": "local", "target": target},
+                risk_level=spec.risk_level,
             )
         except ToolExists:
             continue

@@ -2,7 +2,7 @@
 
 分层（从上到下依赖，反向不成立）：
 
-    cli.py / server.py     ← 接入层：REPL / SSE，随便换
+    server.py              ← 接入层：HTTP + SSE + 页面，随便换
         ↓
     loop.py                ← 唯一的编排逻辑：while + max_steps + cancel
         ↓

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from app.cancel import CancelToken
-from app.tools.executor import ToolExecutor
+from app.tools.gateway import ToolGateway
 from app.tools.registry import ToolRegistry, build_spec
 
 
@@ -49,34 +49,34 @@ def test_schema_shape():
 
 
 async def test_success_and_type_coercion():
-    ex = ToolExecutor(_registry())
+    ex = ToolGateway(_registry())
     r = await ex.run("add", '{"a": 2, "b": 3}', "c1")
     assert r.ok and r.content == "5"
 
 
 async def test_bad_json_is_fed_back():
-    ex = ToolExecutor(_registry())
+    ex = ToolGateway(_registry())
     r = await ex.run("add", '{"a": ', "c1")
     assert not r.ok and r.error == "bad_arguments"
     assert "JSON" in r.content
 
 
 async def test_unknown_tool_lists_available():
-    ex = ToolExecutor(_registry())
+    ex = ToolGateway(_registry())
     r = await ex.run("nope", "{}", "c1")
     assert not r.ok and r.error == "unknown_tool"
     assert "add" in r.content
 
 
 async def test_exception_is_normalized():
-    ex = ToolExecutor(_registry())
+    ex = ToolGateway(_registry())
     r = await ex.run("boom", "{}", "c1")
     assert not r.ok and r.error == "exception"
     assert "数据库连不上" in r.content
 
 
 async def test_timeout_is_normalized():
-    ex = ToolExecutor(_registry(), timeout=0.05)
+    ex = ToolGateway(_registry(), timeout=0.05)
     r = await ex.run("slow", "{}", "c1")
     assert not r.ok and r.error == "timeout"
 
@@ -84,7 +84,7 @@ async def test_timeout_is_normalized():
 async def test_output_truncated():
     registry = ToolRegistry()
     registry.register(build_spec(lambda: "x" * 5000))
-    ex = ToolExecutor(registry, max_chars=100)
+    ex = ToolGateway(registry, max_chars=100)
     r = await ex.run("<lambda>", "{}", "c1")
     assert r.ok and len(r.content) < 200 and "已截断" in r.content
 
@@ -92,7 +92,7 @@ async def test_output_truncated():
 async def test_cancel_before_execution_raises():
     from app.cancel import Cancelled
 
-    ex = ToolExecutor(_registry())
+    ex = ToolGateway(_registry())
     token = CancelToken()
     token.cancel()
     with pytest.raises(Cancelled):

@@ -5,6 +5,9 @@
   :root { color-scheme: light; }
   body { font: 15px/1.6 -apple-system, system-ui, sans-serif; max-width: 760px;
          margin: 40px auto; padding: 0 16px; color: #1f2328; background: #fff; }
+  nav { display: flex; gap: 8px; margin-bottom: 18px; }
+  nav a { color: #0b6bcb; text-decoration: none; padding: 4px 10px; border-radius: 6px; }
+  nav a.active { background: #eef2ff; color: #1e3a8a; font-weight: 600; }
   h1 { font-size: 18px; margin: 0 0 4px; }
   .hint { color: #6b7280; font-size: 13px; margin-bottom: 20px; }
   #log { border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px;
@@ -13,6 +16,11 @@
   .step { color: #9ca3af; font-size: 12px; }
   .cue { color: #b45309; font-size: 12px; }
   .me { color: #111827; font-weight: 600; }
+  .confirm { border: 1px solid #f59e0b; background: #fffbeb; border-radius: 8px;
+             padding: 10px 12px; margin: 8px 0; white-space: normal; }
+  .confirm .title { font-weight: 600; margin-bottom: 6px; }
+  .confirm .btns { display: flex; gap: 8px; align-items: center; }
+  .confirm button { padding: 5px 12px; }
   form { display: flex; gap: 8px; margin-top: 12px; }
   input { flex: 1; padding: 9px 12px; border: 1px solid #d1d5db; border-radius: 8px; font: inherit; }
   button { padding: 9px 16px; border: 1px solid #d1d5db; border-radius: 8px;
@@ -20,6 +28,11 @@
   button:disabled { opacity: .5; cursor: default; }
 </style></head>
 <body>
+<nav>
+  <a href="/" class="active">对话</a>
+  <a href="/ui/tools">工具管理</a>
+  <a href="/ui/calls">调用审计</a>
+</nav>
 <h1>agent-core</h1>
 <div class="hint">试一句「北京天气怎么样」—— 会走一次完整的工具调用循环。</div>
 <div id="log">准备就绪。</div>
@@ -37,6 +50,47 @@ function add(text, cls) {
   if (cls) span.className = cls;
   span.textContent = text;
   log.appendChild(span);
+  log.scrollTop = log.scrollHeight;
+}
+function showConfirm(data) {
+  const box = document.createElement("div");
+  box.className = "confirm";
+  const title = document.createElement("div");
+  title.className = "title";
+  title.textContent = `需要确认：${data.name}(${data.arguments})`;
+  const row = document.createElement("div");
+  row.className = "btns";
+  const allow = document.createElement("button");
+  allow.textContent = "允许";
+  const deny = document.createElement("button");
+  deny.textContent = "拒绝";
+  const status = document.createElement("span");
+  status.className = "cue";
+  async function decide(ok) {
+    allow.disabled = true;
+    deny.disabled = true;
+    status.textContent = "提交中…";
+    try {
+      const res = await fetch(`/sessions/${sid}/confirm`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({call_id: data.id, allow: ok}),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        status.textContent = `确认失败：${err.detail || res.status}`;
+        return;
+      }
+      status.textContent = ok ? "已允许" : "已拒绝";
+    } catch (e) {
+      status.textContent = "确认请求失败";
+    }
+  }
+  allow.onclick = () => decide(true);
+  deny.onclick = () => decide(false);
+  row.append(allow, deny, status);
+  box.append(title, row);
+  log.appendChild(box);
   log.scrollTop = log.scrollHeight;
 }
 document.getElementById("stop").onclick = async () => {
@@ -83,6 +137,7 @@ document.getElementById("f").onsubmit = async (e) => {
       else if (type === "step") add(`\n[第 ${data.step} 轮]\n`, "step");
       else if (type === "tool_call") add(`\n→ 调用 ${data.name}(${data.arguments})\n`, "tool");
       else if (type === "tool_result") add(`← ${data.ok ? "成功" : "失败"} ${data.content} (${data.elapsed_ms}ms)\n`, "tool");
+      else if (type === "confirm_required") showConfirm(data);
       else if (type === "done") add(`\n[${data.reason} · ${data.steps} 轮]\n`, "cue");
       else if (type === "error") add(`\n[错误] ${data.message}\n`, "cue");
     }

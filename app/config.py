@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .confirm import Confirmer
 from .db import build_engine
 from .db.repository import ToolRepository
 from .embedding import Embedder, LocalEmbedder
@@ -14,6 +15,7 @@ from .loop import AgentLoop
 from .providers.base import LLMProvider
 from .providers.openai_compat import OpenAICompatProvider
 from .store import MemoryStore, SessionStore, SQLiteStore
+from .tools.gateway import ToolGateway
 from .tools.loader import spec_from_row
 from .tools.registry import ToolRegistry
 from .tools.retrieval import ToolRetriever
@@ -34,6 +36,8 @@ class Settings(BaseSettings):
     agent_tool_timeout: float = 20.0
     agent_tool_max_chars: int = 4000
     agent_history_limit: int = 12
+    # 同会话高风险确认最长等多久（秒），超时按拒绝处理
+    agent_confirm_timeout: float = 120.0
 
     # 状态与观测
     agent_store: str = "sqlite"  # sqlite | memory
@@ -121,11 +125,28 @@ def build_retriever(
     )
 
 
+def build_gateway(
+    settings: Settings | None = None,
+    registry: ToolRegistry | None = None,
+    repo: ToolRepository | None = None,
+) -> ToolGateway:
+    settings = settings or Settings()
+    repo = repo or build_repo(settings)
+    registry = registry or build_registry(settings, repo)
+    return ToolGateway(
+        registry,
+        repo=repo,
+        timeout=settings.agent_tool_timeout,
+        max_chars=settings.agent_tool_max_chars,
+    )
+
+
 def build_loop(
     settings: Settings | None = None,
     registry: ToolRegistry | None = None,
     provider: LLMProvider | None = None,
     repo: ToolRepository | None = None,
+    confirmer: Confirmer | None = None,
 ) -> AgentLoop:
     settings = settings or Settings()
     repo = repo or build_repo(settings)
@@ -138,4 +159,6 @@ def build_loop(
         tool_max_chars=settings.agent_tool_max_chars,
         history_limit=settings.agent_history_limit,
         retriever=build_retriever(settings, repo=repo, registry=registry),
+        gateway=build_gateway(settings, registry=registry, repo=repo),
+        confirmer=confirmer,
     )

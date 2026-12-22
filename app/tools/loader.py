@@ -53,4 +53,5 @@ def spec_from_row(row: dict[str, Any]) -> ToolSpec:
         parameters=row.get("input_schema") or {"type": "object", "properties": {}},
         func=func,
         version=int(row.get("version") or 1),
+        risk_level=str(row.get("risk_level") or "low"),
     )

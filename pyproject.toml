@@ -8,7 +8,6 @@
 #   cp .env.example .env         # 填 API Key / BASE_URL / 模型名
 #
 # 运行:
-#   uv run python -m app.cli            # REPL
 #   uv run uvicorn app.server:app --reload --port 8080
 #
 # 锁文件:
@@ -59,9 +58,6 @@ dev = [
 #   sqlalchemy[asyncio] / asyncpg / alembic
 # M3 之后（工具召回）再加 pgvector
 
-[project.scripts]
-agent-core = "app.cli:main"
-
 # ==============================================================================
 # Ruff
 # ==============================================================================
@@ -94,7 +90,7 @@ ignore_missing_imports = true
 mypy_path = "."
 # 早期不做全量严格，先把 loop / tools 两块守住
 [[tool.mypy.overrides]]
-module = ["app.server", "app.cli"]
+module = ["app.server"]
 disallow_untyped_defs = false
 
 # ==============================================================================

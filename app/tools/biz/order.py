@@ -119,7 +119,7 @@ def create_order(customer: str, amount: float) -> str:
     return f"已创建订单 {order_id}：客户 {customer}，金额 {amount} 元"
 
 
-@tool()
+@tool(risk_level="high")
 def cancel_order(order_id: str, reason: str = "") -> str:
     """取消一个未发货的订单。
 
@@ -138,7 +138,7 @@ def cancel_order(order_id: str, reason: str = "") -> str:
     return f"订单 {order_id} 已取消"
 
 
-@tool()
+@tool(risk_level="high")
 def refund_order(order_id: str, amount: float) -> str:
     """对已支付订单发起退款，amount 为空时默认全额退款。
 
@@ -161,7 +161,7 @@ def refund_order(order_id: str, amount: float) -> str:
     return f"订单 {order_id} 已退款 {amount} 元"
 
 
-@tool()
+@tool(risk_level="high")
 def update_order_status(order_id: str, status: str) -> str:
     """修改订单状态。
 
@@ -301,7 +301,7 @@ def export_orders(month: str) -> str:
     return "\n".join(lines)
 
 
-@tool()
+@tool(risk_level="high")
 def batch_update_order_status(order_ids: list[str], status: str) -> str:
     """批量修改多个订单的状态。
 

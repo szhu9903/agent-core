@@ -25,7 +25,7 @@ def _next_id(prefix: str) -> str:
     return f"{prefix}{len(_NOTICES) + len(_SCHEDULED) + 1:04d}"
 
 
-@tool()
+@tool(risk_level="high")
 def send_notice(channel: str, text: str) -> str:
     """给负责人发一条通知（假发送，只回执）。
 
@@ -44,7 +44,7 @@ def send_notice(channel: str, text: str) -> str:
     return f"已通过 {channel} 发送：{text}（单号 {notice_id}）"
 
 
-@tool()
+@tool(risk_level="high")
 def send_email(to: str, subject: str, body: str) -> str:
     """发送一封邮件。
 
@@ -62,7 +62,7 @@ def send_email(to: str, subject: str, body: str) -> str:
     return f"邮件已发送至 {to}，主题《{subject}》（单号 {notice_id}）"
 
 
-@tool()
+@tool(risk_level="high")
 def send_sms(phone: str, text: str) -> str:
     """发送一条短信。
 
@@ -79,7 +79,7 @@ def send_sms(phone: str, text: str) -> str:
     return f"短信已发送至 {phone}（单号 {notice_id}）"
 
 
-@tool()
+@tool(risk_level="high")
 def send_wecom(user: str, text: str) -> str:
     """发送一条企业微信消息。
 
@@ -96,7 +96,7 @@ def send_wecom(user: str, text: str) -> str:
     return f"企业微信消息已发送给 {user}（单号 {notice_id}）"
 
 
-@tool()
+@tool(risk_level="high")
 def send_alert(level: str, text: str) -> str:
     """发送告警，按级别路由到不同渠道。
 
@@ -117,7 +117,7 @@ def send_alert(level: str, text: str) -> str:
     return f"已通过 {channel} 发出 {level} 告警：{text}（单号 {notice_id}）"
 
 
-@tool()
+@tool(risk_level="high")
 def schedule_notice(channel: str, text: str, time: str) -> str:
     """定时发送一条通知。
 
@@ -205,7 +205,7 @@ def unsubscribe_alert(event_type: str) -> str:
     return f"已取消订阅告警事件 {event_type}"
 
 
-@tool()
+@tool(risk_level="high")
 def send_batch_notice(channel: str, text: str, users: list[str]) -> str:
     """批量给多个用户发送通知。
 
@@ -228,7 +228,7 @@ def send_batch_notice(channel: str, text: str, users: list[str]) -> str:
     return f"已通过 {channel} 批量发送给 {len(users)} 人：{'、'.join(users)}"
 
 
-@tool()
+@tool(risk_level="high")
 def broadcast_notice(text: str) -> str:
     """向全员广播通知（走企业微信）。
 

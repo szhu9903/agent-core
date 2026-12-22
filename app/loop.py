@@ -16,16 +16,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from .cancel import Cancelled, CancelToken
+from .confirm import ConfirmationRequest, Confirmer
 from .providers.base import LLMProvider, TextDelta, ToolCallDelta, TurnDone
 from .session import Session
-from .tools.executor import ToolExecutor
-from .tools.registry import ToolRegistry
+from .tools.gateway import ConfirmationRequired, ToolGateway
+from .tools.registry import ToolRegistry, ToolSpec
 from .tools.retrieval import ToolRetriever
 
 logger = logging.getLogger(__name__)
@@ -34,6 +37,7 @@ EventType = Literal[
     "step",  # 新的一轮开始
     "text",  # 增量文本
     "tool_call",  # 模型请求调用工具
+    "confirm_required",  # 高风险工具等待用户允许/拒绝
     "tool_result",  # 工具执行完毕
     "done",  # 本次用户输入处理结束
     "error",  # 不可恢复错误
@@ -59,13 +63,18 @@ class AgentLoop:
         tool_max_chars: int = 4000,
         history_limit: int = 12,
         retriever: ToolRetriever | None = None,
+        gateway: ToolGateway | None = None,
+        confirmer: Confirmer | None = None,
     ) -> None:
         self.provider = provider
         self.registry = registry
         self.max_steps = max_steps
         self.history_limit = history_limit
         self.retriever = retriever
-        self.executor = ToolExecutor(registry, timeout=tool_timeout, max_chars=tool_max_chars)
+        self.confirmer = confirmer
+        self.gateway = gateway or ToolGateway(
+            registry, timeout=tool_timeout, max_chars=tool_max_chars
+        )
 
     # ================================================================== 主循环
 
@@ -76,9 +85,15 @@ class AgentLoop:
         cancel: CancelToken | None = None,
     ) -> AsyncIterator[LoopEvent]:
         cancel = cancel or CancelToken()
+        run_tag = uuid.uuid4().hex[:8]
         session.append_user(user_input)
         # 每轮用户输入只召回一次：候选工具固定，后续步骤（工具结果回灌）沿用同一份
-        tool_schemas = await self._select_tools(user_input)
+        selected = await self._select_specs(user_input)
+        tool_schemas = [spec.to_schema() for spec in selected] or None
+        # 有召回器时，本轮允许调用的范围 = 召回的候选；没召回器时不额外限制
+        allowed_names = (
+            {spec.name for spec in selected} if self.retriever is not None else None
+        )
 
         spoken: list[str] = []  # 已经说出口的文字（跨多轮累积）
         tool_used = False
@@ -147,9 +162,42 @@ class AgentLoop:
                         },
                     )
 
-                    result = await self.executor.run(
-                        fn["name"], fn["arguments"], call["id"], cancel=cancel
+                    idem_key = f"{session.id}:{run_tag}:{call['id']}"
+                    result = await self.gateway.run(
+                        fn["name"],
+                        fn["arguments"],
+                        call["id"],
+                        session_id=session.id,
+                        allowed_names=allowed_names,
+                        cancel=cancel,
+                        idempotency_key=idem_key,
                     )
+                    if isinstance(result, ConfirmationRequired):
+                        yield LoopEvent(
+                            "confirm_required",
+                            {
+                                "id": call["id"],
+                                "name": fn["name"],
+                                "arguments": fn["arguments"],
+                                "risk_level": result.risk_level,
+                            },
+                        )
+                        approved = await self._ask_confirm(session, result)
+                        if cancel.cancelled:
+                            raise Cancelled()
+                        result = await self.gateway.run(
+                            fn["name"],
+                            fn["arguments"],
+                            call["id"],
+                            session_id=session.id,
+                            allowed_names=allowed_names,
+                            cancel=cancel,
+                            approved=approved,
+                            idempotency_key=idem_key,
+                        )
+                    if isinstance(result, ConfirmationRequired):
+                        # 理论上二次调用已给 approved，不会是 ConfirmationRequired
+                        raise RuntimeError("工具网关未返回执行结果")
                     # 无论成功失败都回灌模型 —— 失败也是一种信息，别静默
                     session.append(
                         {
@@ -173,9 +221,14 @@ class AgentLoop:
                         aborted = True
                         break
             except Cancelled:
-                # 工具还没开跑就发现已取消（executor 入口会把 Cancelled 原样抛出）。
+                # 工具还没开跑就发现已取消（网关入口会把 Cancelled 原样抛出）。
                 # 这种情况同样要收尾，否则 assistant(tool_calls) 就悬在历史里了。
                 aborted = True
+            except asyncio.CancelledError:
+                # 客户端断开 / 服务取消：先把未完成的 tool_call 补上占位再退出，
+                # 否则会话里留下悬挂的 assistant(tool_calls)，下一轮模型请求会 400。
+                self._fill_cancelled(session, assistant_msg)
+                raise
 
             if aborted:
                 self._fill_cancelled(session, assistant_msg)
@@ -190,12 +243,29 @@ class AgentLoop:
 
     # ================================================================== 内部
 
-    async def _select_tools(self, user_input: str) -> list[dict[str, Any]] | None:
-        """决定本轮发给模型的工具 schema：有召回器就召回，没有就全量下发。"""
+    async def _select_specs(self, user_input: str) -> list[ToolSpec]:
+        """决定本轮发给模型的工具：有召回器就召回，没有就全量下发。"""
         if self.retriever is None:
-            return self.registry.schemas() or None
-        specs = await self.retriever.retrieve(user_input)
-        return [spec.to_schema() for spec in specs] or None
+            return self.registry.specs()
+        return await self.retriever.retrieve(user_input)
+
+    async def _ask_confirm(self, session: Session, required: ConfirmationRequired) -> bool:
+        """等用户在会话里决定允许/拒绝。没有确认通道或出错时一律按拒绝处理。"""
+        if self.confirmer is None:
+            logger.warning("高风险工具缺少确认通道，已按拒绝处理 name=%s", required.tool_name)
+            return False
+        request = ConfirmationRequest(
+            session_id=session.id,
+            call_id=required.call_id,
+            tool_name=required.tool_name,
+            arguments=required.arguments,
+            risk_level=required.risk_level,
+        )
+        try:
+            return await self.confirmer.confirm(request)
+        except Exception:  # noqa: BLE001
+            logger.exception("确认通道出错 name=%s", required.tool_name)
+            return False
 
     async def _turn(
         self,

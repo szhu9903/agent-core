@@ -46,17 +46,23 @@ class ToolRepository:
         input_schema: dict[str, Any],
         executor: dict[str, Any],
         enabled: bool = True,
+        risk_level: str = "low",
     ) -> int:
         """建工具并同时落 v1。两条 INSERT 在同一个事务里，不会出现「有工具没版本」。"""
         with self.engine.begin() as conn:
             row = conn.execute(
                 text(
-                    "INSERT INTO tools (name, description, enabled)"
-                    " VALUES (:name, :description, :enabled)"
+                    "INSERT INTO tools (name, description, enabled, risk_level)"
+                    " VALUES (:name, :description, :enabled, :risk_level)"
                     " ON CONFLICT (name) DO NOTHING"
                     " RETURNING id"
                 ),
-                {"name": name, "description": description, "enabled": enabled},
+                {
+                    "name": name,
+                    "description": description,
+                    "enabled": enabled,
+                    "risk_level": risk_level,
+                },
             ).first()
             if row is None:
                 raise ToolExists(name)
@@ -122,6 +128,17 @@ class ToolRepository:
             ).first()
         return row is not None
 
+    def set_risk_level(self, name: str, risk_level: str) -> bool:
+        with self.engine.begin() as conn:
+            row = conn.execute(
+                text(
+                    "UPDATE tools SET risk_level = :risk_level, updated_at = now()"
+                    " WHERE name = :name RETURNING id"
+                ),
+                {"name": name, "risk_level": risk_level},
+            ).first()
+        return row is not None
+
     def replace_embeddings(self, items: list[tuple[int, list[float]]]) -> int:
         """整表替换向量：先清空再写入，同一事务。
 
@@ -146,7 +163,7 @@ class ToolRepository:
 
     def list_tools(self, enabled_only: bool = False) -> list[dict[str, Any]]:
         sql = (
-            "SELECT t.name, t.description, t.enabled,"
+            "SELECT t.name, t.description, t.enabled, t.risk_level,"
             "       COALESCE(v.latest, 0) AS latest_version,"
             "       COALESCE(v.total, 0)  AS version_count"
             " FROM tools t"
@@ -167,7 +184,7 @@ class ToolRepository:
         with self.engine.connect() as conn:
             row = conn.execute(
                 text(
-                    "SELECT t.name, t.description, t.enabled,"
+                    "SELECT t.name, t.description, t.enabled, t.risk_level,"
                     "       v.version, v.input_schema, v.executor"
                     " FROM tools t JOIN tool_versions v ON v.tool_id = t.id"
                     " WHERE t.name = :name"
@@ -187,8 +204,8 @@ class ToolRepository:
         with self.engine.connect() as conn:
             rows = conn.execute(
                 text(
-                    "SELECT v.id AS tool_version_id, t.name, t.description, v.version,"
-                    "       v.input_schema, v.executor"
+                    "SELECT v.id AS tool_version_id, t.name, t.description, t.risk_level,"
+                    "       v.version, v.input_schema, v.executor"
                     " FROM tools t"
                     " JOIN LATERAL ("
                     "     SELECT id, version, input_schema, executor FROM tool_versions"
@@ -243,6 +260,112 @@ class ToolRepository:
                 ),
                 {"q": _vec(query_vector), "limit": limit},
             ).mappings().all()
+        return [dict(r) for r in rows]
+
+
+    # ------------------------------------------------------------ 调用审计（M4）
+
+    def create_tool_call(
+        self,
+        *,
+        session_id: str,
+        call_id: str,
+        tool_name: str,
+        tool_version: int | None = None,
+        risk_level: str = "low",
+        arguments: dict[str, Any] | None = None,
+        status: str = "running",
+        result: str | None = None,
+        error: str | None = None,
+        elapsed_ms: int = 0,
+        idempotency_key: str | None = None,
+    ) -> int:
+        """插入一次调用记录，返回行 id。执行前先落 running，结束后再收尾。"""
+        with self.engine.begin() as conn:
+            row = conn.execute(
+                text(
+                    "INSERT INTO tool_calls ("
+                    "  session_id, call_id, tool_name, tool_version, risk_level,"
+                    "  arguments, result, error, status, elapsed_ms, idempotency_key"
+                    ") VALUES ("
+                    "  :session_id, :call_id, :tool_name, :tool_version, :risk_level,"
+                    "  CAST(:arguments AS jsonb), :result, :error, :status, :elapsed_ms,"
+                    "  :idempotency_key"
+                    ") RETURNING id"
+                ),
+                {
+                    "session_id": session_id,
+                    "call_id": call_id,
+                    "tool_name": tool_name,
+                    "tool_version": tool_version,
+                    "risk_level": risk_level,
+                    "arguments": _json(arguments or {}),
+                    "result": result,
+                    "error": error,
+                    "status": status,
+                    "elapsed_ms": elapsed_ms,
+                    "idempotency_key": idempotency_key,
+                },
+            ).first()
+        return int(row[0]) if row else 0
+
+    def finish_tool_call(
+        self,
+        record_id: int,
+        *,
+        status: str,
+        result: str | None = None,
+        error: str | None = None,
+        elapsed_ms: int = 0,
+    ) -> None:
+        with self.engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE tool_calls"
+                    " SET status = :status, result = :result, error = :error,"
+                    "     elapsed_ms = :elapsed_ms, finished_at = now()"
+                    " WHERE id = :id"
+                ),
+                {
+                    "id": record_id,
+                    "status": status,
+                    "result": result,
+                    "error": error,
+                    "elapsed_ms": elapsed_ms,
+                },
+            )
+
+    def find_successful_call(self, idempotency_key: str) -> dict[str, Any] | None:
+        """同幂等键已经成功执行过的调用，用来避免重复副作用。"""
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT id, tool_name, result, elapsed_ms"
+                    " FROM tool_calls"
+                    " WHERE idempotency_key = :key AND status = 'success'"
+                    " ORDER BY id LIMIT 1"
+                ),
+                {"key": idempotency_key},
+            ).mappings().first()
+        return dict(row) if row else None
+
+    def list_tool_calls(
+        self, limit: int = 50, session_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """最近的调用记录（倒序）。页面展示和事后排查用。"""
+        sql = (
+            "SELECT id, session_id, call_id, tool_name, tool_version, risk_level,"
+            "       arguments, result, error, status, elapsed_ms, idempotency_key,"
+            "       created_at, finished_at"
+            " FROM tool_calls"
+        )
+        params: dict[str, Any] = {"limit": limit}
+        if session_id:
+            sql += " WHERE session_id = :session_id"
+            params["session_id"] = session_id
+        sql += " ORDER BY id DESC LIMIT :limit"
+        with self.engine.connect() as conn:
+            rows = conn.execute(text(sql), params).mappings().all()
         return [dict(r) for r in rows]
 
     # ---------------------------------------------------------------- 维护

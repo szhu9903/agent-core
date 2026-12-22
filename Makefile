@@ -17,7 +17,7 @@ help:  ## 显示所有可用命令
 init:  ## 首次初始化：建 .env、装依赖
 	@test -f .env || (cp .env.example .env && echo "✅  .env created from .env.example（记得填 Key）")
 	uv sync --extra dev
-	@echo "✅  Done. 填好 .env 里的 Key / BASE_URL / 模型名，然后 'make run'。"
+	@echo "✅  Done. 填好 .env 里的 Key / BASE_URL / 模型名，然后 'make serve'。"
 
 sync:  ## 按 uv.lock 重建环境
 	uv sync --extra dev
@@ -60,9 +60,6 @@ embed-tools:  ## 为启用工具算描述向量（需先建好 tool_embeddings �
 # ==============================================================================
 # 运行
 # ==============================================================================
-
-run:  ## REPL（读 .env 里的真实模型）
-	uv run python -m app.cli
 
 serve:  ## 起 SSE 服务 → http://127.0.0.1:8080
 	uv run uvicorn app.server:app --reload --port 8080
