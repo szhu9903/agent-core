@@ -27,24 +27,28 @@ uv sync --extra dev
 # 2. 填 Key（DeepSeek / 百炼 / 智谱 / vLLM 等 OpenAI 兼容网关都行）
 cp .env.example .env
 
-# 3. 终端里对话
-uv run python -m app.cli
-# 试一句「北京天气怎么样」，会走一次完整的工具调用循环
-
-# 4. 浏览器里看流式
+# 3. 启动服务（Web 页面 + SSE）
 uv run uvicorn app.server:app --reload --port 8080
 # 打开 http://127.0.0.1:8080
+# 试一句「北京天气怎么样」，会走一次完整的工具调用循环
 ```
+
+页面入口：
+
+| 路径 | 作用 |
+|---|---|
+| `/` | 对话（流式输出 + 高风险工具允许/拒绝） |
+| `/ui/tools` | 工具管理（列表、启停、风险等级、新建工具、发新版本） |
+| `/ui/calls` | 调用审计（每次经过网关的工具调用记录） |
 
 一次成功调用的样子：
 
 ```
 你 > 北京天气怎么样
-AI > 我查一下。
-     → get_weather({"city": "北京"})
-     ← [ok] 晴，26℃，西北风 2 级
+→ 调用 get_weather({"city": "北京"})
+← 成功 晴，26℃，西北风 2 级 (12ms)
 查到了：晴，26℃，西北风 2 级
-     [completed · 2 轮 · 用过工具]
+[completed · 2 轮]
 ```
 
 ## 目录结构
@@ -62,10 +66,21 @@ app/
     openai_compat.py ← 一个实现覆盖 DeepSeek/百炼/智谱/vLLM/Ollama
   tools/
     registry.py      ← 函数签名 → JSON Schema，@tool 装饰器即注册
-    executor.py      ← 执行 + 超时 + 异常归一（失败也回灌给模型）
-    demo.py          ← 两个示例工具（同步 / 异步各一）
-  server.py          ← FastAPI + SSE，薄到可以整个换掉
-  cli.py             ← REPL
+    gateway.py       ← 工具网关：校验 / 范围 / 确认 / 幂等 / 超时 / 审计
+    validation.py    ← 按 input_schema 校验参数
+    retrieval.py     ← 工具召回（字面 + 向量 + RRF）
+    loader.py        ← executor 引用（模块:函数）→ 可调用对象
+    biz/             ← 业务工具：订单 / 库存 / 报表 / 通知
+    general/         ← 通用工具：天气 / 笔记（同步、异步各一）
+  db/
+    schema.sql       ← 建表语句（tools / tool_versions / tool_embeddings / tool_calls），手工执行
+    repository.py    ← 唯一的 SQL 出口（原生 SQL，不用 ORM）
+    seed_tools.py    ← make db-seed，把 @tool 函数灌进库，幂等
+    embed_tools.py   ← make embed-tools，重算工具描述向量
+  embedding.py       ← 本地 embedding 模型封装
+  confirm.py         ← 同会话高风险确认（挂起 / 放行 / 拒绝）
+  server.py          ← FastAPI + SSE + 页面，薄到可以整个换掉
+  static/            ← 对话 / 工具管理 / 调用审计 三个页面
 tests/               ← 桩 provider，pytest 不联网、不花钱
 docs/                ← ⭐ 路线图、概念对照、面试问答、深水区专题
 ```
@@ -77,7 +92,7 @@ docs/                ← ⭐ 路线图、概念对照、面试问答、深水区
 依赖只能从上往下，反向不成立：
 
 ```
-cli.py / server.py  （接入：REPL / SSE / 以后换 WebSocket、电话网关）
+server.py           （接入：HTTP + SSE + 页面，以后换 WebSocket、电话网关）
         ↓
 loop.py             （编排：唯一知道"循环"的地方）
         ↓
@@ -95,7 +110,7 @@ session.py          （状态：不知道模型也不知道工具）
 | `Connection.chat()` 递归调自己，无深度上限 | `loop.py` 的 `for` + `max_steps` | 防死循环 / 防烧钱 / 不炸栈 |
 | 同步函数丢线程池，`run_coroutine_threadsafe().result()` 跨线程 | 原生 async | 不阻塞事件循环，取消才能真正生效 |
 | `client_abort` 标志散落多处 | `CancelToken` 贯穿全链 | 取消是内核能力，不是补丁 |
-| `UnifiedToolHandler` + 5 类执行器 | `tools/registry.py` + `executor.py` | 保留思路，砍掉设备 / 视觉分支 |
+| `UnifiedToolHandler` + 5 类执行器 | `tools/registry.py` + `tools/gateway.py` | 保留思路，砍掉设备 / 视觉分支 |
 | 12 个 LLM provider | `providers/openai_compat.py` | 先只留 OpenAI 兼容，覆盖 90% |
 | 状态挂在 `Connection` 实例上 | `session.py` 的 dict | 可序列化 = 可多实例 = 可恢复 |
 | WebSocket 音频通道 | `server.py` SSE | 接入层重写，内核不动 |
@@ -120,8 +135,7 @@ session.py          （状态：不知道模型也不知道工具）
 
 ```bash
 make init       # 建 .env + 装依赖
-make run        # REPL
-make serve      # SSE 服务
+make serve      # Web + SSE 服务
 make test       # pytest（不联网）
 make lint       # ruff
 make check      # lint + test
@@ -129,4 +143,4 @@ make check      # lint + test
 
 ## 下一步
 
-按 [`docs/00-学习路线.md`](docs/00-学习路线.md) 走，当前在 **M1**：把内核从"能跑"补成"可观测 + 状态外置"，然后才进 M2 的工具注册表。**先不要做 tool retrieval，也不要提前上 Postgres**——工具不到 30 个、状态还没外置就上这两样，等于给一个还没跑起来的系统加负担。
+按 [`docs/00-学习路线.md`](docs/00-学习路线.md) 走，当前在 **M4**：工具执行统一走网关（参数校验、范围校验、高风险同会话确认、幂等、调用审计），下一站 M5 检查点与恢复。

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>调用审计 · agent-core</title>
+<style>
+  :root { color-scheme: light; }
+  body { font: 14px/1.6 -apple-system, system-ui, sans-serif; max-width: 1180px;
+         margin: 28px auto; padding: 0 16px; color: #1f2328; background: #fff; }
+  nav { display: flex; gap: 8px; margin-bottom: 18px; }
+  nav a { color: #0b6bcb; text-decoration: none; padding: 4px 10px; border-radius: 6px; }
+  nav a.active { background: #eef2ff; color: #1e3a8a; font-weight: 600; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .hint { color: #6b7280; font-size: 13px; margin-bottom: 16px; }
+  .bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  select, button { padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 8px;
+                   background: #f9fafb; font: inherit; cursor: pointer; color: #1f2328; }
+  button:hover { background: #f3f4f6; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+  th { color: #6b7280; font-weight: 600; background: #f9fafb; }
+  tbody tr.data-row { cursor: pointer; }
+  tbody tr.data-row:hover { background: #f9fafb; }
+  .mono { font-family: ui-monospace, monospace; font-size: 12px; }
+  .cell { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
+  .st-success { background: #ecfdf5; color: #047857; }
+  .st-cached { background: #eff6ff; color: #1d4ed8; }
+  .st-running { background: #fffbeb; color: #b45309; }
+  .st-rejected, .st-denied, .st-failed, .st-timeout, .st-cancelled { background: #fef2f2; color: #b91c1c; }
+  .risk-high { background: #fef2f2; color: #b91c1c; }
+  .risk-low { background: #f3f4f6; color: #6b7280; }
+  .detail td { background: #fafafa; }
+  .detail pre { margin: 0 0 8px; white-space: pre-wrap; word-break: break-all;
+                font-family: ui-monospace, monospace; font-size: 12px; }
+  .muted { color: #9ca3af; font-size: 12px; }
+  .msg { min-height: 20px; font-size: 13px; margin: 8px 0; color: #b91c1c; }
+</style></head>
+<body>
+<nav>
+  <a href="/">对话</a>
+  <a href="/ui/tools">工具管理</a>
+  <a href="/ui/calls" class="active">调用审计</a>
+</nav>
+<h1>调用审计</h1>
+<div class="hint">每一次经过网关的工具调用尝试都会落到 <code>tool_calls</code> 表：成功、失败、参数不合法、范围外被拒、用户拒绝、超时、幂等命中。点一行展开详情。</div>
+
+<div class="bar">
+  <select id="status">
+    <option value="all">全部状态</option>
+    <option value="success">success</option>
+    <option value="cached">cached</option>
+    <option value="rejected">rejected</option>
+    <option value="denied">denied</option>
+    <option value="failed">failed</option>
+    <option value="timeout">timeout</option>
+    <option value="cancelled">cancelled</option>
+    <option value="running">running</option>
+  </select>
+  <label class="muted"><input type="checkbox" id="auto" checked> 每 3 秒自动刷新</label>
+  <button id="refresh">刷新</button>
+  <span class="muted" id="stats"></span>
+</div>
+<div class="msg" id="msg"></div>
+<table>
+  <thead><tr>
+    <th>时间</th><th>工具</th><th>风险</th><th>状态</th><th>耗时</th><th>入参</th><th>结果 / 错误</th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let rows = [];
+let expanded = new Set();
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => (
+    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]
+  ));
+}
+
+function short(value, n) {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  if (!text) return "";
+  return text.length > n ? text.slice(0, n) + "…" : text;
+}
+
+function fmtTime(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  return isNaN(d) ? value : d.toLocaleTimeString("zh-CN", {hour12: false});
+}
+
+function fmtArgs(args) {
+  if (args === null || args === undefined) return "";
+  return typeof args === "string" ? args : JSON.stringify(args);
+}
+
+async function load() {
+  try {
+    rows = await (await fetch("/tool_calls?limit=100")).json();
+    $("msg").textContent = "";
+  } catch (e) {
+    $("msg").textContent = "加载失败：" + e.message;
+    return;
+  }
+  render();
+}
+
+function render() {
+  const status = $("status").value;
+  const visible = rows.filter((r) => status === "all" || r.status === status);
+  $("stats").textContent = `最近 ${rows.length} 条 · 当前显示 ${visible.length} 条`;
+  if (!visible.length) {
+    $("rows").innerHTML = '<tr><td colspan="7" class="muted">暂无记录</td></tr>';
+    return;
+  }
+  $("rows").innerHTML = visible.map((r) => {
+    const args = fmtArgs(r.arguments);
+    const output = r.error ? `${r.error}: ${r.result || ""}` : (r.result || "");
+    const open = expanded.has(r.id);
+    let html = `
+      <tr class="data-row" data-id="${r.id}">
+        <td class="muted">${esc(fmtTime(r.created_at))}</td>
+        <td class="mono">${esc(r.tool_name)}${r.tool_version ? ` <span class="muted">v${r.tool_version}</span>` : ""}</td>
+        <td><span class="badge ${r.risk_level === "high" ? "risk-high" : "risk-low"}">${esc(r.risk_level)}</span></td>
+        <td><span class="badge st-${esc(r.status)}">${esc(r.status)}</span></td>
+        <td>${esc(r.elapsed_ms)}ms</td>
+        <td class="mono cell" title="${esc(args)}">${esc(short(args, 60))}</td>
+        <td class="mono cell" title="${esc(output)}">${esc(short(output, 60))}</td>
+      </tr>`;
+    if (open) {
+      html += `
+        <tr class="detail"><td colspan="7">
+          <div class="muted">session ${esc(r.session_id)} · call ${esc(r.call_id)}${r.idempotency_key ? ` · 幂等键 ${esc(r.idempotency_key)}` : ""}</div>
+          <div class="muted">入参</div>
+          <pre>${esc(args)}</pre>
+          <div class="muted">结果</div>
+          <pre>${esc(r.result || "（无）")}</pre>
+          ${r.error ? `<div class="muted">错误</div><pre>${esc(r.error)}</pre>` : ""}
+        </td></tr>`;
+    }
+    return html;
+  }).join("");
+}
+
+$("rows").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr.data-row");
+  if (!tr) return;
+  const id = Number(tr.dataset.id);
+  if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
+  render();
+});
+
+$("status").onchange = render;
+$("refresh").onclick = load;
+
+setInterval(() => {
+  if ($("auto").checked) load();
+}, 3000);
+
+load();
+</script>
+</body></html>

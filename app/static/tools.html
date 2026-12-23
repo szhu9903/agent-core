@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>工具管理 · agent-core</title>
+<style>
+  :root { color-scheme: light; }
+  body { font: 14px/1.6 -apple-system, system-ui, sans-serif; max-width: 1120px;
+         margin: 28px auto; padding: 0 16px; color: #1f2328; background: #fff; }
+  nav { display: flex; gap: 8px; margin-bottom: 18px; }
+  nav a { color: #0b6bcb; text-decoration: none; padding: 4px 10px; border-radius: 6px; }
+  nav a.active { background: #eef2ff; color: #1e3a8a; font-weight: 600; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .hint { color: #6b7280; font-size: 13px; margin-bottom: 16px; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  input, select, textarea { padding: 7px 10px; border: 1px solid #d1d5db; border-radius: 8px;
+                            font: inherit; background: #fff; color: #1f2328; }
+  textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace;
+             font-size: 12px; }
+  button { padding: 6px 12px; border: 1px solid #d1d5db; border-radius: 8px;
+           background: #f9fafb; font: inherit; cursor: pointer; color: #1f2328; }
+  button:hover:not(:disabled) { background: #f3f4f6; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  button.primary:hover:not(:disabled) { background: #1d4ed8; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+  th { color: #6b7280; font-weight: 600; background: #f9fafb; }
+  .name { font-family: ui-monospace, monospace; font-weight: 600; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
+  .low { background: #ecfdf5; color: #047857; }
+  .high { background: #fef2f2; color: #b91c1c; }
+  .on { background: #eff6ff; color: #1d4ed8; }
+  .off { background: #f3f4f6; color: #6b7280; }
+  .msg { min-height: 20px; font-size: 13px; margin: 8px 0; }
+  .msg.err { color: #b91c1c; }
+  .msg.ok { color: #047857; }
+  .panel { border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px;
+           margin: 14px 0; background: #fcfcfd; }
+  .panel h2 { font-size: 14px; margin: 0 0 10px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .row label { display: flex; flex-direction: column; gap: 4px; font-size: 12px;
+               color: #6b7280; flex: 1; min-width: 180px; }
+  dialog { border: 1px solid #d1d5db; border-radius: 12px; padding: 18px;
+           width: min(640px, 92vw); color: #1f2328; }
+  dialog::backdrop { background: rgba(0, 0, 0, .35); }
+  .muted { color: #9ca3af; font-size: 12px; }
+  .desc { color: #4b5563; max-width: 380px; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+</style></head>
+<body>
+<nav>
+  <a href="/">对话</a>
+  <a href="/ui/tools" class="active">工具管理</a>
+  <a href="/ui/calls">调用审计</a>
+</nav>
+<h1>工具管理</h1>
+<div class="hint">工具定义存 PostgreSQL，改动后立即热重载到运行时。新建工具或修改描述后，需要重跑 <code>make embed-tools</code> 才能进入向量召回。</div>
+
+<div class="panel">
+  <h2>新建工具（POST /tools）</h2>
+  <div class="row">
+    <label>名称（字母 / 数字 / 下划线）<input id="c-name" placeholder="get_order"></label>
+    <label>风险等级
+      <select id="c-risk">
+        <option value="low">low（直接执行）</option>
+        <option value="high">high（执行前需确认）</option>
+      </select>
+    </label>
+    <label>执行器 target（模块:函数）<input id="c-target" placeholder="app.tools.biz.order:get_order"></label>
+  </div>
+  <div class="row">
+    <label>描述（影响召回）<textarea id="c-desc" rows="2" placeholder="查询单个订单的详情"></textarea></label>
+  </div>
+  <div class="row">
+    <label>input_schema（JSON）<textarea id="c-schema" rows="7">{
+  "type": "object",
+  "properties": {
+    "order_id": {"type": "string", "description": "订单号"}
+  },
+  "required": ["order_id"]
+}</textarea></label>
+  </div>
+  <button class="primary" id="c-submit">创建工具</button>
+  <div class="msg" id="c-msg"></div>
+</div>
+
+<div class="bar">
+  <input id="search" placeholder="按名称或描述过滤…" style="min-width: 220px">
+  <select id="filter">
+    <option value="all">全部</option>
+    <option value="enabled">仅启用</option>
+    <option value="disabled">仅停用</option>
+    <option value="high">仅高风险</option>
+  </select>
+  <button id="refresh">刷新</button>
+  <span class="muted" id="stats"></span>
+</div>
+<div class="msg" id="msg"></div>
+<table>
+  <thead><tr>
+    <th>名称</th><th>描述</th><th>风险</th><th>状态</th><th>版本</th><th>操作</th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+
+<dialog id="ver-dialog">
+  <h2 style="margin: 0 0 10px; font-size: 15px">发布新版本：<span id="v-name" class="name"></span></h2>
+  <div class="hint" style="margin-bottom: 10px">旧版本保留不删，版本号自动 +1，发布后立即生效。</div>
+  <label style="display: block; font-size: 12px; color: #6b7280; margin-bottom: 4px">执行器 target（模块:函数）</label>
+  <input id="v-target" style="width: 100%; box-sizing: border-box; margin-bottom: 10px">
+  <label style="display: block; font-size: 12px; color: #6b7280; margin-bottom: 4px">input_schema（JSON）</label>
+  <textarea id="v-schema" rows="10"></textarea>
+  <div class="msg" id="v-msg"></div>
+  <div style="display: flex; gap: 8px; justify-content: flex-end">
+    <button id="v-cancel" type="button">取消</button>
+    <button id="v-submit" class="primary" type="button">发布</button>
+  </div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let tools = [];
+let editingName = null;
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => (
+    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]
+  ));
+}
+
+function showMsg(el, text, isErr) {
+  el.textContent = text;
+  el.className = "msg " + (isErr ? "err" : "ok");
+}
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? undefined : {"Content-Type": "application/json"},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail ? JSON.stringify(data.detail) : `${res.status}`);
+  }
+  return data;
+}
+
+async function load() {
+  try {
+    tools = await api("GET", "/tools");
+  } catch (e) {
+    showMsg($("msg"), "加载工具列表失败：" + e.message, true);
+    return;
+  }
+  render();
+}
+
+function render() {
+  const keyword = $("search").value.trim().toLowerCase();
+  const mode = $("filter").value;
+  const visible = tools.filter((t) => {
+    if (keyword && !(`${t.name} ${t.description}`.toLowerCase().includes(keyword))) return false;
+    if (mode === "enabled" && !t.enabled) return false;
+    if (mode === "disabled" && t.enabled) return false;
+    if (mode === "high" && t.risk_level !== "high") return false;
+    return true;
+  });
+
+  const enabledCount = tools.filter((t) => t.enabled).length;
+  const highCount = tools.filter((t) => t.risk_level === "high").length;
+  $("stats").textContent = `共 ${tools.length} 个 · 启用 ${enabledCount} · 高风险 ${highCount}`;
+
+  if (!visible.length) {
+    $("rows").innerHTML = '<tr><td colspan="6" class="muted">没有匹配的工具</td></tr>';
+    return;
+  }
+  $("rows").innerHTML = visible.map((t) => `
+    <tr>
+      <td class="name">${esc(t.name)}</td>
+      <td class="desc">${esc(t.description)}</td>
+      <td><span class="badge ${t.risk_level === "high" ? "high" : "low"}">${esc(t.risk_level)}</span></td>
+      <td><span class="badge ${t.enabled ? "on" : "off"}">${t.enabled ? "启用" : "停用"}</span></td>
+      <td>v${esc(t.latest_version)}${t.version_count > 1 ? ` <span class="muted">(${t.version_count} 版)</span>` : ""}</td>
+      <td>
+        <div class="actions">
+          <button data-act="toggle" data-name="${esc(t.name)}">${t.enabled ? "停用" : "启用"}</button>
+          <button data-act="risk" data-name="${esc(t.name)}">改为 ${t.risk_level === "high" ? "low" : "high"}</button>
+          <button data-act="version" data-name="${esc(t.name)}">发新版本</button>
+        </div>
+      </td>
+    </tr>
+  `).join("");
+}
+
+$("rows").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-act]");
+  if (!btn) return;
+  const name = btn.dataset.name;
+  const tool = tools.find((t) => t.name === name);
+  if (!tool) return;
+  btn.disabled = true;
+  try {
+    if (btn.dataset.act === "toggle") {
+      await api("PATCH", `/tools/${encodeURIComponent(name)}`, {enabled: !tool.enabled});
+      showMsg($("msg"), `${name} 已${tool.enabled ? "停用" : "启用"}`, false);
+    } else if (btn.dataset.act === "risk") {
+      const next = tool.risk_level === "high" ? "low" : "high";
+      await api("PATCH", `/tools/${encodeURIComponent(name)}`, {risk_level: next});
+      showMsg($("msg"), `${name} 风险等级已改为 ${next}`, false);
+    } else if (btn.dataset.act === "version") {
+      await openVersion(name);
+      return;
+    }
+    await load();
+  } catch (err) {
+    showMsg($("msg"), `操作失败：${err.message}`, true);
+    btn.disabled = false;
+  }
+});
+
+$("search").oninput = render;
+$("filter").onchange = render;
+$("refresh").onclick = load;
+
+$("c-submit").onclick = async () => {
+  const msg = $("c-msg");
+  const name = $("c-name").value.trim();
+  const target = $("c-target").value.trim();
+  const description = $("c-desc").value.trim();
+  if (!name || !target) {
+    showMsg(msg, "名称和 target 必填", true);
+    return;
+  }
+  let inputSchema;
+  try {
+    inputSchema = JSON.parse($("c-schema").value);
+  } catch (e) {
+    showMsg(msg, "input_schema 不是合法 JSON：" + e.message, true);
+    return;
+  }
+  $("c-submit").disabled = true;
+  try {
+    const data = await api("POST", "/tools", {
+      name,
+      description,
+      input_schema: inputSchema,
+      executor: {kind: "local", target},
+      risk_level: $("c-risk").value,
+    });
+    showMsg(msg, `已创建 ${data.name} v${data.version}（记得重跑 make embed-tools）`, false);
+    $("c-name").value = "";
+    $("c-desc").value = "";
+    await load();
+  } catch (e) {
+    showMsg(msg, "创建失败：" + e.message, true);
+  } finally {
+    $("c-submit").disabled = false;
+  }
+};
+
+async function openVersion(name) {
+  try {
+    const row = await api("GET", `/tools/${encodeURIComponent(name)}`);
+    editingName = name;
+    $("v-name").textContent = name;
+    $("v-target").value = (row.executor && row.executor.target) || "";
+    $("v-schema").value = JSON.stringify(row.input_schema, null, 2);
+    $("v-msg").textContent = "";
+    $("ver-dialog").showModal();
+  } catch (e) {
+    showMsg($("msg"), `读取 ${name} 失败：${e.message}`, true);
+  }
+}
+
+$("v-cancel").onclick = () => $("ver-dialog").close();
+
+$("v-submit").onclick = async () => {
+  const msg = $("v-msg");
+  const target = $("v-target").value.trim();
+  if (!target) {
+    showMsg(msg, "target 必填", true);
+    return;
+  }
+  let inputSchema;
+  try {
+    inputSchema = JSON.parse($("v-schema").value);
+  } catch (e) {
+    showMsg(msg, "input_schema 不是合法 JSON：" + e.message, true);
+    return;
+  }
+  $("v-submit").disabled = true;
+  try {
+    const data = await api("POST", `/tools/${encodeURIComponent(editingName)}/versions`, {
+      input_schema: inputSchema,
+      executor: {kind: "local", target},
+    });
+    $("ver-dialog").close();
+    showMsg($("msg"), `已发布 ${data.name} v${data.version}`, false);
+    await load();
+  } catch (e) {
+    showMsg(msg, "发布失败：" + e.message, true);
+  } finally {
+    $("v-submit").disabled = false;
+  }
+};
+
+load();
+</script>
+</body></html>

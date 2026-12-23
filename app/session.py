@@ -19,22 +19,36 @@ DEFAULT_SYSTEM_PROMPT = (
 
 
 def _drop_dangling_tool_calls(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """删掉「有 tool_calls 但没等到工具结果」的 assistant 消息。
+    """剔除「tool_calls 没配齐结果」的 assistant 消息，以及因此变孤立的 tool 消息。
 
-    什么时候会出现：用户在工具执行中途打断，task 被取消，tool 消息没来得及写。
-    不清理的话，下一次请求会被服务端拒掉（OpenAI 协议要求 tool_calls 必须成对）。
+    为什么必须按 id 全量扫、而不是只看最后一条：
+    模型一次要两个工具时，assistant 里会写进两个 call；用户打断后可能只回填了
+    第一个。这时末尾是 tool 消息，只看末尾会整段放过，下一次请求直接被服务端
+    400 —— OpenAI 要求每个 tool_call 都有对应的 tool 消息。
     """
     if not messages:
         return messages
-    last = messages[-1]
-    if last.get("role") != "assistant" or not last.get("tool_calls"):
-        return messages
 
     answered = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
-    pending = [c["id"] for c in last["tool_calls"] if c["id"] not in answered]
-    if pending:
-        return messages[:-1]
-    return messages
+
+    alive: set[str] = set()
+    drop: set[int] = set()
+    for i, msg in enumerate(messages):
+        if msg.get("role") != "assistant" or not msg.get("tool_calls"):
+            continue
+        ids = [c.get("id") for c in msg["tool_calls"]]
+        if all(cid in answered for cid in ids):
+            alive.update(ids)
+        else:
+            drop.add(i)
+
+    for i, msg in enumerate(messages):
+        if msg.get("role") == "tool" and msg.get("tool_call_id") not in alive:
+            drop.add(i)
+
+    if not drop:
+        return messages
+    return [m for i, m in enumerate(messages) if i not in drop]
 
 
 @dataclass
